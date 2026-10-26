@@ -1,3 +1,4 @@
+import Combine
 import Network
 import XCTest
 import DialkitmacOSCore
@@ -87,6 +88,67 @@ final class DialKitAgentTests: XCTestCase {
         inspector.sendToCurrentConnection(Data(repeating: 65, count: DialKitWireCodec.maximumFrameBytes + 1))
         try await inspector.waitForAccepts(2)
         XCTAssertEqual(inspector.acceptCount, 2)
+    }
+
+    func testReconnectDiscardsPendingVersionOperations() async throws {
+        try await checkPendingVersionOperations(oversizedFrame: false)
+    }
+
+    func testOversizedFrameDiscardsPendingVersionOperations() async throws {
+        try await checkPendingVersionOperations(oversizedFrame: true)
+    }
+
+    private func checkPendingVersionOperations(oversizedFrame: Bool) async throws {
+        struct Model: Codable, Equatable { var value = 10.0 }
+        let panel = DialPanelState(name: "Queued versions", initial: Model(), controls: [
+            .slider("value", keyPath: \.value, range: 0...100)
+        ])
+        panel.savePreset(named: "Saved")
+        let saved = try XCTUnwrap(panel.activePresetID)
+        panel.clearActivePreset()
+        let agent = DialKitAgent.shared
+        agent.versionThumbnailProvider = { Data([1]) }
+        defer { agent.versionThumbnailProvider = nil }
+        var receivedValues: [Double] = []
+        let subscription = panel.$values.sink { receivedValues.append($0.value) }
+        defer { subscription.cancel() }
+        agent.start(appName: "Queued versions", port: inspector.port)
+        try await waitUntil { self.inspector.helloAppNames.count == 1 }
+
+        var queued = Data()
+        for _ in 0..<20 {
+            queued.append(try DialKitWireCodec.encode(DialKitInspectorMessage.loadPreset(panelID: panel.id, presetID: saved)))
+        }
+        queued.append(try DialKitWireCodec.encode(DialKitInspectorMessage.setControlValue(
+            panelID: panel.id, path: "value", value: .number(99))))
+        inspector.sendToCurrentConnection(queued)
+        try await waitUntil { panel.activePresetID == saved }
+        if oversizedFrame {
+            inspector.sendToCurrentConnection(Data(repeating: 65, count: DialKitWireCodec.maximumFrameBytes + 1))
+        } else {
+            inspector.dropCurrentConnection()
+        }
+        try await waitUntil { self.inspector.helloAppNames.count == 2 }
+
+        // Both a new version operation and a subsequent edit must run promptly.
+        var fresh = try DialKitWireCodec.encode(DialKitInspectorMessage.savePreset(panelID: panel.id, name: "After reconnect"))
+        fresh.append(try DialKitWireCodec.encode(DialKitInspectorMessage.setControlValue(
+            panelID: panel.id, path: "value", value: .number(42))))
+        inspector.sendToCurrentConnection(fresh)
+        try await waitUntil(timeout: .seconds(1)) { panel.presets.count == 2 && panel.values.value == 42 }
+        XCTAssertEqual(panel.presets.last?.name, "After reconnect")
+        XCTAssertFalse(receivedValues.contains(99), "Retired connection edits must never run")
+    }
+
+    private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for the agent")
+                throw NSError(domain: "AgentQueueTests", code: 1)
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     func testRestartOnDifferentPortDoesNotLeaveReconnectLoopBehind() async throws {

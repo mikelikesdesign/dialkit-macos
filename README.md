@@ -415,7 +415,7 @@ The inspector shows visual versions by default:
 
 - **Save version** captures the connected app and creates a new editable version, named **V2**, **V3**, and so on. **V1** is the editable base.
 - Click a thumbnail to restore its values. Edits update the selected version, and its preview refreshes before you leave it or open the overview.
-- **All versions** zooms the connected app into a preview grid. Choose a card or an inspector thumbnail to zoom back into that version. Arrow keys move between cards; Return selects; Escape returns to the current version. Save and Copy are unavailable while the grid is open.
+- **All versions** zooms the connected app into a preview grid. Choose a card or an inspector thumbnail to zoom back into that version. Arrow keys move between cards; Return selects; Escape returns to the current version. Save and Copy are unavailable for the panel shown in the grid; other panels can still save versions.
 - Double-click a name to rename any version, including the base. Enter commits; Escape cancels. Rename and Delete are also available in each card’s context menu.
 - Delete a saved version with its hover button or context menu. Deleting the selected version restores the base. The base cannot be deleted.
 - Right-click the version toolbar for **Classic version menu** if you prefer a compact list.

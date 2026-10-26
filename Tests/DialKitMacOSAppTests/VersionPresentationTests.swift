@@ -69,6 +69,40 @@ final class VersionPresentationTests: XCTestCase {
         try await wait { service.versionOverviewPanelID == nil }
     }
 
+    func testOtherPanelCanSaveWhileFirstPanelOverviewIsOpen() async throws {
+        struct Model: Codable, Equatable { var value = 10.0 }
+        let first = DialPanelState(name: "First", initial: Model(), controls: [])
+        let second = DialPanelState(name: "Second", initial: Model(), controls: [])
+        first.savePreset(named: "V2")
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Text("Two panels"))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let service = DialKitInspectorService(port: nil)
+        try await wait { service.listeningPort != nil }
+        let agent = DialKitAgent(previewAppID: nil)
+        agent.versionThumbnailProvider = { Data([1]) }
+        defer { agent.stop() }
+        agent.start(appName: "Two panels", port: try XCTUnwrap(service.listeningPort))
+        try await wait { service.snapshot?.panels.count == 2 }
+        service.setVersionOverview(panelID: first.id, isPresented: true, dark: true)
+        try await wait { agent.versionOverviewIsPresented && service.versionOverviewPanelID == first.id }
+
+        // Saving the panel in overview stays blocked; the other panel is editable.
+        service.savePreset(panelID: first.id, name: "Blocked")
+        service.savePreset(panelID: second.id, name: "Other panel version")
+        try await wait { second.presets.count == 1 }
+        let saved = try XCTUnwrap(second.activePresetID)
+        try await wait { service.thumbnail(panelID: second.id, presetID: saved) == Data([1]) }
+        XCTAssertEqual(second.presets.first?.name, "Other panel version")
+        XCTAssertEqual(second.presets.first?.values.value, 10)
+        XCTAssertEqual(first.presets.count, 1)
+        XCTAssertTrue(agent.versionOverviewIsPresented)
+        XCTAssertEqual(service.versionOverviewPanelID, first.id)
+    }
+
     private func wait(_ condition: () -> Bool) async throws {
         for _ in 0..<250 {
             if condition() { return }

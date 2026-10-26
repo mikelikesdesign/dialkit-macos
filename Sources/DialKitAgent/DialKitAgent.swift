@@ -81,17 +81,24 @@ public final class DialKitAgent {
 
     public func stop() {
         isRunning = false
+        retireConnection()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        storeCancellable = nil
+    }
+
+    private func retireConnection() {
         closeVersionOverview()
+        // A new connection must never inherit this connection's operation queue.
         versionTask?.cancel()
         versionTask = nil
         for task in thumbnailTasks.values { task.cancel() }
         thumbnailTasks.removeAll()
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        storeCancellable = nil
+        overviewRequestID = UUID()
         receiveBuffer.removeAll()
-        connection?.cancel()
+        let retired = connection
         connection = nil
+        retired?.cancel()
     }
 
     public func sendSnapshot() {
@@ -125,7 +132,7 @@ public final class DialKitAgent {
 
         // Never leave a previous connection alive when replacing it. Its
         // callbacks are ignored by the identity checks below.
-        self.connection?.cancel()
+        retireConnection()
 
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         self.connection = connection
@@ -156,10 +163,7 @@ public final class DialKitAgent {
             // A refused connection can remain waiting forever, even after the
             // inspector starts. Retire it before retrying so stale callbacks
             // cannot schedule a second reconnect.
-            closeVersionOverview()
-            self.connection = nil
-            connection.cancel()
-            receiveBuffer.removeAll()
+            retireConnection()
             scheduleReconnect()
         default:
             break
@@ -197,10 +201,7 @@ public final class DialKitAgent {
             } catch {
                 sendLog("Could not decode inspector message: \(error.localizedDescription)")
                 if error as? DialKitWireError == .frameTooLarge {
-                    self.closeVersionOverview()
-                    self.connection = nil
-                    connection.cancel()
-                    receiveBuffer.removeAll()
+                    retireConnection()
                     scheduleReconnect()
                     return
                 }
@@ -210,9 +211,7 @@ public final class DialKitAgent {
         guard error == nil, !isComplete else {
             // The inspector closed the connection (or it failed). Tear it down
             // so the state handler cannot also schedule a competing reconnect.
-            closeVersionOverview()
-            self.connection = nil
-            connection.cancel()
+            retireConnection()
             scheduleReconnect()
             return
         }
@@ -331,6 +330,9 @@ public final class DialKitAgent {
         let overviewRequestID = self.overviewRequestID
         versionTask = Task { @MainActor [weak self] in
             await previous?.value
+            // Discard stale predecessors before their render delay, so retired
+            // chains drain promptly even though cancelling the tail isn't recursive.
+            guard !Task.isCancelled, self?.connection === sourceConnection else { return }
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             guard let self, !Task.isCancelled, self.connection === sourceConnection else { return }
             switch message {
@@ -340,7 +342,7 @@ public final class DialKitAgent {
             case let .clearActivePreset(panelID) where self.overview?.panelID == panelID:
                 self.overview?.model.select("base")
                 return
-            case .savePreset where self.overview != nil: return
+            case let .savePreset(panelID, _) where self.overview?.panelID == panelID: return
             default: break
             }
             let panelID: UUID
@@ -416,10 +418,7 @@ public final class DialKitAgent {
                 guard error != nil else { return }
                 Task { @MainActor [weak self, weak connection] in
                     guard let self, let connection, self.connection === connection else { return }
-                    self.closeVersionOverview()
-                    self.connection = nil
-                    connection.cancel()
-                    self.receiveBuffer.removeAll()
+                    self.retireConnection()
                     self.scheduleReconnect()
                 }
             })
