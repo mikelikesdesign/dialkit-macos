@@ -574,8 +574,8 @@ package func dialResolveSliderGestureDisposition(
     return .scroll
 }
 
-package func dialActivePresetName(activePresetID: UUID?, presets: [DialPresetSummary]) -> String {
-    presets.first(where: { $0.id == activePresetID })?.name ?? "Version 1"
+package func dialActivePresetName(activePresetID: UUID?, presets: [DialPresetSummary], baseName: String = "V1") -> String {
+    presets.first(where: { $0.id == activePresetID })?.name ?? baseName
 }
 
 package enum DialPresetSelectionAction: Equatable {
@@ -1251,7 +1251,7 @@ private struct DialPanelControlsView: View {
     }
 
     private var activePresetName: String {
-        dialActivePresetName(activePresetID: panel.activePresetID, presets: panel.presets)
+        dialActivePresetName(activePresetID: panel.activePresetID, presets: panel.presets, baseName: panel.baseVersionName)
     }
 
     private var presetSelection: Binding<UUID?> {
@@ -1400,7 +1400,7 @@ private struct DialPanelControlsView: View {
 
             Menu {
                 Picker("Preset", selection: presetSelection) {
-                    Text("Version 1")
+                    Text(panel.baseVersionName)
                         .tag(Optional<UUID>.none)
 
                     ForEach(panel.presets) { preset in
@@ -1442,7 +1442,7 @@ private struct DialPanelControlsView: View {
                 HStack(spacing: 6) {
                     Image(systemName: copiedState ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("Copy")
+                    Text(copiedState ? "Copied" : "Copy parameters")
                         .font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(DialTheme.textLabel)
@@ -2242,20 +2242,27 @@ private struct DialTextRow: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(DialTheme.textLabel)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 18, alignment: .top)
 
-            TextField(placeholder, text: $text)
+            TextField(placeholder, text: $text, axis: .vertical)
+                .lineLimit(1...5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 18)
+                .textFieldStyle(.plain)
                 .dialWordsAutocapitalization()
                 .multilineTextAlignment(.trailing)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(DialTheme.textLabel)
+                .foregroundStyle(isFocused ? Color.white : DialTheme.textLabel)
                 .tint(.white)
                 .focused($isFocused)
         }
-        .frame(height: 36)
+        .padding(.vertical, 9)
+        .frame(minHeight: 36)
         .padding(.horizontal, 12)
         .background(DialRowBackground(cornerRadius: 8))
         .dialTextEntryRowID(focusID)

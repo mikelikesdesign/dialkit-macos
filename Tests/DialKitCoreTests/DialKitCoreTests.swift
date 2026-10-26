@@ -115,20 +115,20 @@ final class DialKitCoreTests: XCTestCase {
         let panel = makeState()
         panel.savePreset(named: "")
         panel.savePreset(named: "")
-        XCTAssertEqual(panel.presets.map(\.name), ["Version 2", "Version 3"])
+        XCTAssertEqual(panel.presets.map(\.name), ["V2", "V3"])
         panel.deletePreset(id: try XCTUnwrap(panel.presets.first?.id))
-        XCTAssertEqual(panel.nextPresetName, "Version 4")
+        XCTAssertEqual(panel.nextPresetName, "V4")
         panel.savePreset(named: "Version 4")
-        XCTAssertEqual(panel.nextPresetName, "Version 5")
+        XCTAssertEqual(panel.nextPresetName, "V5")
         panel.savePreset(named: "")
-        XCTAssertEqual(panel.presets.map(\.name), ["Version 3", "Version 4", "Version 5"])
+        XCTAssertEqual(panel.presets.map(\.name), ["V3", "Version 4", "V5"])
     }
 
     func testConsecutiveRemoteAutomaticSavesResolveFreshNames() {
         let panel = makeState()
         XCTAssertTrue(DialStore.shared.saveRemotePreset(panelID: panel.id, name: ""))
         XCTAssertTrue(DialStore.shared.saveRemotePreset(panelID: panel.id, name: ""))
-        XCTAssertEqual(panel.presets.map(\.name), ["Version 2", "Version 3"])
+        XCTAssertEqual(panel.presets.map(\.name), ["V2", "V3"])
     }
 
     func testRoundingClampsAfterSnappingAndPreservesFractionalBounds() {

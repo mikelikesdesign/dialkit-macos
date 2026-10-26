@@ -9,6 +9,29 @@ final class DialKitInspectorService: ObservableObject {
     @Published private(set) var status = "Waiting for app"
     @Published private(set) var lastLog: String?
 
+    @Published private(set) var versionThumbnails: [UUID: [String: Data]] = [:]
+    private(set) var versionCaptureFrame: CGRect?
+    @Published private(set) var thumbnailRevision = 0
+    @Published private(set) var versionOverviewPanelID: UUID?
+
+    func setVersionOverview(panelID: UUID, isPresented: Bool, dark: Bool) {
+        versionOverviewPanelID = isPresented ? panelID : nil
+        send(.setVersionOverview(panelID: panelID, isPresented: isPresented, dark: dark))
+    }
+    private var requestedThumbnailPanels: Set<UUID> = []
+
+    func thumbnail(panelID: UUID, presetID: UUID?) -> Data? {
+        versionThumbnails[panelID]?[presetID?.uuidString ?? "base"]
+    }
+
+    func captureVersionThumbnail(panelID: UUID) {
+        send(.captureVersionThumbnail(panelID: panelID))
+    }
+
+    func renameVersion(panelID: UUID, presetID: UUID?, name: String) {
+        send(.renameVersion(panelID: panelID, presetID: presetID, name: name))
+    }
+
     private let queue = DispatchQueue(label: "DialKitInspector.network")
     private var listener: NWListener?
     private var connection: NWConnection?
@@ -18,6 +41,7 @@ final class DialKitInspectorService: ObservableObject {
     private var lastSnapshotAt: ContinuousClock.Instant?
     private let healthCheckInterval: Duration
     private let responseTimeout: Duration
+    private let copyResponseTimeout: Duration
     private final class Candidate {
         let connection: NWConnection
         var buffer = Data()
@@ -35,19 +59,62 @@ final class DialKitInspectorService: ObservableObject {
         let path: String
     }
     private var latestEdits: [ControlAddress: UUID] = [:]
+    private struct CopyRequest {
+        let id: UUID
+        var transfer = DialKitCopyTransfer()
+        let continuation: CheckedContinuation<String, Error>
+    }
+    private var copyRequest: CopyRequest?
+    private var copyTimeout: Task<Void, Never>?
+
+    func requestCopyInstruction(for panel: DialKitPanelSnapshot) async throws -> String {
+        guard panel.supportsCopyInstructionRequests == true else { return copyInstructionText(for: panel) }
+        guard connection != nil else { throw DialKitCopyTransferError.unavailable }
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                finishCopy(.failure(CancellationError()))
+                copyRequest = CopyRequest(id: id, continuation: continuation)
+                copyTimeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: self?.copyResponseTimeout ?? .seconds(10)) } catch { return }
+                    guard self?.copyRequest?.id == id else { return }
+                    self?.finishCopy(.failure(DialKitCopyTransferError.timedOut))
+                }
+                send(.requestCopyInstruction(panelID: panel.id, requestID: id))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard self?.copyRequest?.id == id else { return }
+                self?.finishCopy(.failure(CancellationError()))
+            }
+        }
+    }
+
+    private func finishCopy(_ result: Result<String, Error>) {
+        let pending = copyRequest
+        copyRequest = nil
+        copyTimeout?.cancel()
+        copyTimeout = nil
+        pending?.continuation.resume(with: result)
+    }
 
     init(
         port: UInt16? = DialKitConnectionDefaults.port,
         healthCheckInterval: Duration = .seconds(2),
-        responseTimeout: Duration = .seconds(8)
+        responseTimeout: Duration = .seconds(8),
+        copyResponseTimeout: Duration = .seconds(10)
     ) {
         self.port = port
         self.healthCheckInterval = healthCheckInterval
         self.responseTimeout = responseTimeout
+        self.copyResponseTimeout = copyResponseTimeout
         startListening()
     }
 
     deinit {
+        copyTimeout?.cancel()
+        copyRequest?.continuation.resume(throwing: DialKitCopyTransferError.unavailable)
         handshakeTimeout?.cancel()
         healthCheck?.cancel()
         listener?.cancel()
@@ -182,9 +249,14 @@ final class DialKitInspectorService: ObservableObject {
     }
 
     private func adopt(_ newConnection: NWConnection, initial: DialKitSessionSnapshot? = nil, buffer: Data = Data()) {
+        finishCopy(.failure(DialKitCopyTransferError.unavailable))
         connection?.cancel()
         connection = newConnection
         latestEdits.removeAll()
+        versionThumbnails.removeAll()
+        versionOverviewPanelID = nil
+        versionCaptureFrame = nil
+        requestedThumbnailPanels.removeAll()
         snapshot = nil
         lastLog = nil
         receiveBuffer = buffer
@@ -315,6 +387,7 @@ final class DialKitInspectorService: ObservableObject {
     }
 
     private func dropCurrentConnection() {
+        finishCopy(.failure(DialKitCopyTransferError.unavailable))
         healthCheck?.cancel()
         healthCheck = nil
         lastSnapshotAt = nil
@@ -323,6 +396,10 @@ final class DialKitInspectorService: ObservableObject {
         connection?.cancel()
         connection = nil
         latestEdits.removeAll()
+        versionThumbnails.removeAll()
+        versionOverviewPanelID = nil
+        versionCaptureFrame = nil
+        requestedThumbnailPanels.removeAll()
         snapshot = nil
         receiveBuffer.removeAll()
         status = "Waiting for app"
@@ -386,9 +463,47 @@ final class DialKitInspectorService: ObservableObject {
             handshakeTimeout = nil
             lastSnapshotAt = .now
             self.snapshot = snapshot
+            let panelIDs = Set(snapshot.panels.map(\.id))
+            versionThumbnails = versionThumbnails.filter { panelIDs.contains($0.key) }
+            requestedThumbnailPanels.formIntersection(panelIDs)
+            for panel in snapshot.panels {
+                let keys = Set(panel.presets.map { $0.id.uuidString } + ["base"])
+                if let images = versionThumbnails[panel.id] {
+                    let retained = images.filter { keys.contains($0.key) }
+                    if retained.count != images.count { versionThumbnails[panel.id] = retained }
+                }
+                if panel.supportsVersionGallery == true, requestedThumbnailPanels.insert(panel.id).inserted {
+                    send(.requestVersionThumbnails(panelID: panel.id))
+                }
+            }
             status = "Connected to \(snapshot.appName)"
+        case let .versionCaptureFrame(frame):
+            if let frame, [frame.x, frame.y, frame.width, frame.height].allSatisfy({ $0.isFinite }),
+               frame.width > 0, frame.height > 0, frame.width <= 32768, frame.height <= 32768,
+               abs(frame.x) <= 65536, abs(frame.y) <= 65536 {
+                versionCaptureFrame = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
+            } else { versionCaptureFrame = nil }
+        case let .versionOverviewState(panelID, isPresented):
+            if isPresented { versionOverviewPanelID = panelID }
+            else if versionOverviewPanelID == panelID { versionOverviewPanelID = nil }
+        case let .versionThumbnail(panelID, presetID, data):
+            guard let panel = snapshot?.panels.first(where: { $0.id == panelID }),
+                  presetID == nil || panel.presets.contains(where: { $0.id == presetID }),
+                  data == nil || data!.count <= 256 * 1024 else { return }
+            versionThumbnails[panelID, default: [:]][presetID?.uuidString ?? "base"] = data
+            thumbnailRevision &+= 1
         case let .log(text):
             lastLog = text
+        case let .copyInstructionChunk(requestID, index, data, isLast):
+            guard copyRequest?.id == requestID else { return }
+            do {
+                if let text = try copyRequest?.transfer.append(index: index, chunk: data, isLast: isLast) {
+                    finishCopy(.success(text))
+                }
+            } catch { finishCopy(.failure(error)) }
+        case let .copyInstructionFailed(requestID, reason):
+            guard copyRequest?.id == requestID else { return }
+            finishCopy(.failure(DialKitCopyTransferError.rejected(reason)))
         }
     }
 

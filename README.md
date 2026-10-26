@@ -276,6 +276,16 @@ Rebuild both the inspector and your app after updating the package so their mess
 
 ## Example app
 
+For a native Mac demo, run these in two terminals from this checkout:
+
+```sh
+swift run dialkit-macos
+swift run dialkit-demo
+```
+
+The demo enables version persistence. Save a version, change **Appearance → Fill** or **Layout → Corner Radius**, save again, and use the thumbnails or **All versions** to compare. Double-click a version name to rename it. Relaunch the demo to verify that versions and previews return.
+
+
 The [demo app](Examples/DialKitDemo/DialKitDemo/ContentView.swift) uses a local package reference to this checkout, so no extra dependency setup is needed:
 
 1. From the repository root, run `open Examples/DialKitDemo/DialKitDemo.xcodeproj`.
@@ -399,20 +409,39 @@ Every `DialPanelState` registers itself while it is alive, so you can have as ma
 
 Struct models are recommended. Models containing reference objects are copied through `Codable`, which must preserve their tuning state. For class models, use the controls or assign `values` to publish changes.
 
-## Presets and copy
+## Versions and copy
 
-Each panel supports in-memory presets from the inspector toolbar:
+The inspector shows visual versions by default:
 
-- **Version 1** is the panel’s editable base state.
-- The save button creates and selects a preset of the current values, initially named **Version 2**.
-- The version menu switches between the base state and saved presets. Edits update whichever version is selected.
-- **Delete Current Preset** removes the selected preset and restores the base values.
+- **Save version** captures the connected app and creates a new editable version, named **V2**, **V3**, and so on. **V1** is the editable base.
+- Click a thumbnail to restore its values. Edits update the selected version, and its preview refreshes before you leave it or open the overview.
+- **All versions** zooms the connected app into a preview grid. Choose a card or an inspector thumbnail to zoom back into that version. Arrow keys move between cards; Return selects; Escape returns to the current version. Save and Copy are unavailable while the grid is open.
+- Double-click a name to rename any version, including the base. Enter commits; Escape cancels. Rename and Delete are also available in each card’s context menu.
+- Delete a saved version with its hover button or context menu. Deleting the selected version restores the base. The base cannot be deleted.
+- Right-click the version toolbar for **Classic version menu** if you prefer a compact list.
 
-Values and presets live in the app’s `DialPanelState`, so restarting only the inspector retains them while that panel is alive. Restarting the app or recreating the panel resets them. There is no automatic persistence or source-code update.
+The inspector uses a three-column thumbnail grid with up to two and a half rows visible. Captures retain the app’s aspect ratio, and native Mac captures fly from the app window into the saved thumbnail. In Simulator, the save flight starts at a preview near the inspector because the app cannot provide desktop window coordinates. Both peers must be rebuilt for the app-hosted overview.
 
-The **Copy** button puts a plain-text summary of the exposed controls on your clipboard. Paste it into a message, ticket, or prompt, then apply the values you want to keep to your model’s defaults in source code.
+Captures happen inside the connected app, so no screen-recording permission is required. Both iOS Simulator and native Mac app windows are supported. In apps with multiple windows, set `DialKitAgent.shared.versionThumbnailProvider` to a main-actor closure returning JPEG or PNG data for the desired view. Captures are limited to 256 KiB and 4096 pixels per dimension, and displayed at up to 720 pixels. Unsupported or unavailable captures use a placeholder; versions still save and load. Protected or GPU-rendered surfaces may require a custom provider.
 
-You can also manage presets in app code with `savePreset(named:)`, `loadPreset(id:)`, `clearActivePreset()`, and `deletePreset(id:)`. `dial.copyInstructionText()` produces an instruction containing the full model as JSON; its output differs from the inspector’s plain-text Copy summary.
+Versions live in the app’s `DialPanelState`. Restarting only the inspector retains them. To keep values, names, selected version, and thumbnails across app launches, pass a stable, unique `persistKey`:
+
+```swift
+let dial = DialPanelState(
+    name: "Card",
+    initial: CardModel(),
+    controls: [.slider("cornerRadius", keyPath: \.cornerRadius, range: 0...48)],
+    persistKey: "card-editor"
+)
+```
+
+Persistence uses the connected app’s local preferences. Omit `persistKey` for in-memory versions. Reuse a key only for the same model schema; incompatible stored data falls back to the initial model. There is no automatic source-code update.
+
+The **Copy parameters** button copies the current version’s model values as JSON, followed by an instruction to apply them as Swift source defaults. Paste this into your coding assistant to update the model or initial value passed to `DialPanelState`. Copying does not modify source files. The button briefly shows **Copied**, and is disabled while the overview is open. The inspector requests the full model only when Copy is clicked, using bounded chunks with a 16 MiB total limit. Failed transfers leave the clipboard unchanged and show an error; large exports do not prevent the inspector from connecting.
+
+App code can manage versions with `savePreset(named:)`, `loadPreset(id:)`, `clearActivePreset()`, `deletePreset(id:)`, and `renameVersion(id:name:)` (pass `nil` to rename the base). `dial.copyInstructionText()` produces the same export as the inspector and in-app panel. Older agents that do not send the model export fall back to JSON keyed by control paths; actions and display-only metadata are omitted.
+
+The localhost protocol trusts other processes on your Mac; it does not authenticate peers. Use it only with trusted development apps, keep the agent disabled in production builds, and avoid including secrets in tuning models or captured views. Copy exports include all Codable model properties, including properties without controls. Opt-in version persistence stores those models and previews in local preferences, without encryption.
 
 For Combine input, use `publisher.assign(to: &dial.$values)` and deliver UI updates on the main queue. These assignments validate motion values and update the selected preset; the subscription is cancelled when the panel is released. The `$values` projection supports normal Combine operators and has the concrete type `DialPanelValues<Model>.Publisher`. Prefer type inference or `eraseToAnyPublisher()` when storing it, rather than an explicit `Published<Model>.Publisher` annotation.
 
@@ -444,7 +473,7 @@ Use `--app-name "My App"` to customize the name in the generated startup snippet
 | A control changes but the interface does not | Read that property from `dial.values`, or observe `dial.$values` in UIKit/AppKit. Convert hex strings and motion values to framework types before applying them. |
 | Another app or Preview cannot connect | The inspector keeps the current session until it disconnects. Stop the connected app; the other agent reconnects automatically. |
 | **Could not listen** or **Listener failed** | Check for another inspector or process using port `44777`, close it, and restart the inspector. |
-| Values disappear after rebuilding or relaunching | Values and presets are in memory. Copy chosen values into your source defaults before restarting the app. |
+| Values disappear after rebuilding or relaunching | Set a stable `persistKey` on the panel to keep versions locally, or copy chosen values into your source defaults. |
 | SwiftPM reports a tools-version or SDK error | Confirm Xcode 15.3 or later is installed and selected with `xcode-select -p`; check `swift --version`. |
 
 To see which process is listening on the inspector port:

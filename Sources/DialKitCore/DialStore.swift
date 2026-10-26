@@ -16,6 +16,10 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     private var loadPresetHandler: ((UUID) -> Void)?
     private var clearPresetHandler: (() -> Void)?
     private var deletePresetHandler: ((UUID) -> Void)?
+    private var baseNameProvider: (() -> String)?
+    private var renameVersionHandler: ((UUID?, String) -> Void)?
+    private var thumbnailProvider: ((UUID?) -> Data?)?
+    private var thumbnailHandler: ((Data?, UUID?) -> Void)?
     private var copyTextProvider: (() -> String)?
     private var cancellable: AnyCancellable?
 
@@ -23,11 +27,16 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
         self.id = id
     }
 
+    package var baseVersionName: String { baseNameProvider?() ?? "V1" }
+    package func renameVersion(id: UUID?, name: String) { renameVersionHandler?(id, name) }
+    package func thumbnail(for id: UUID?) -> Data? { thumbnailProvider?(id) }
+    package func setThumbnail(_ data: Data?, for id: UUID?) { thumbnailHandler?(data, id) }
+
     package var name: String { nameProvider?() ?? "" }
     package var controls: [DialResolvedControl] { controlsProvider?() ?? [] }
     package var presets: [DialPresetSummary] { presetsProvider?() ?? [] }
     package var activePresetID: UUID? { activePresetProvider?() }
-    package var nextPresetName: String { nextPresetNameProvider?() ?? "Version 2" }
+    package var nextPresetName: String { nextPresetNameProvider?() ?? "V2" }
     package var copyInstructionText: String { copyTextProvider?() ?? "" }
 
     package func accordionExpanded(for id: String, default defaultValue: Bool) -> Bool {
@@ -69,11 +78,15 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     }
 
     package func bind<Model>(to state: DialPanelState<Model>) where Model: Codable & Equatable {
+        baseNameProvider = { [weak state] in state?.baseVersionName ?? "V1" }
+        renameVersionHandler = { [weak state] id, name in state?.renameVersion(id: id, name: name) }
+        thumbnailProvider = { [weak state] id in state?.thumbnail(for: id) }
+        thumbnailHandler = { [weak state] data, id in state?.setThumbnail(data, for: id) }
         nameProvider = { [weak state] in state?.name ?? "" }
         controlsProvider = { [weak state] in state?.resolvedControls() ?? [] }
         presetsProvider = { [weak state] in state?.presetSummaries ?? [] }
         activePresetProvider = { [weak state] in state?.activePresetID }
-        nextPresetNameProvider = { [weak state] in state?.nextPresetName ?? "Version 2" }
+        nextPresetNameProvider = { [weak state] in state?.nextPresetName ?? "V2" }
         savePresetHandler = { [weak state] name in state?.savePreset(named: name) }
         loadPresetHandler = { [weak state] id in state?.loadPreset(id: id) }
         clearPresetHandler = { [weak state] in state?.clearActivePreset() }

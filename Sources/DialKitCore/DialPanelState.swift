@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import DialkitmacOSProtocol
 
 public final class DialPanelState<Model: Codable & Equatable>: ObservableObject, Identifiable {
     public let id: UUID
@@ -11,6 +12,10 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
 
     public private(set) var controls: [DialControl<Model>]
 
+    @Published public private(set) var baseVersionName = "V1"
+    private var versionThumbnails: [String: Data] = [:]
+    private let persistenceKey: String?
+
     private var baseValues: Model
     private var isApplyingInternalChange = false
     private let onAction: ((String) -> Void)?
@@ -21,9 +26,11 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         name: String,
         initial: Model,
         controls: [DialControl<Model>],
+        persistKey: String? = nil,
         onAction: ((String) -> Void)? = nil
     ) {
         self.id = id
+        self.persistenceKey = persistKey.map { "dialkit.versions.\($0)" }
         self.name = name
         self.controls = controls
         var normalizedInitial = dialCopyModel(initial)
@@ -37,6 +44,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         self.onAction = onAction
         self.panelBox = AnyDialPanelBox(id: id)
         self._values.bind(to: self)
+        restoreVersions()
         self.panelBox.bind(to: self)
         DialStore.shared.register(panelBox)
     }
@@ -98,6 +106,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             self.name = name
         }
         applyInternalValueChange(nextValues)
+        persistVersions()
     }
 
     public func savePreset(named name: String) {
@@ -106,25 +115,99 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         let preset = DialPreset(name: resolvedName, values: dialCopyModel(values))
         presets.append(preset)
         activePresetID = preset.id
+        persistVersions()
     }
 
     public func loadPreset(id: UUID) {
         guard let preset = presets.first(where: { $0.id == id }) else { return }
         activePresetID = id
         applyInternalValueChange(dialCopyModel(preset.values))
+        persistVersions()
     }
 
     public func clearActivePreset() {
         activePresetID = nil
         applyInternalValueChange(dialCopyModel(baseValues))
+        persistVersions()
     }
 
     public func deletePreset(id: UUID) {
         let isDeletingActivePreset = activePresetID == id
         presets.removeAll { $0.id == id }
+        versionThumbnails[id.uuidString] = nil
+        persistThumbnails()
         if isDeletingActivePreset {
             clearActivePreset()
         }
+        persistVersions()
+    }
+
+    /// Rename a saved version, or the editable base when id is nil.
+    public func renameVersion(id: UUID?, name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if let id {
+            guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
+            presets[index].name = name
+        } else {
+            baseVersionName = name
+        }
+        persistVersions()
+    }
+
+    package func thumbnail(for id: UUID?) -> Data? {
+        versionThumbnails[id?.uuidString ?? "base"]
+    }
+
+    package func setThumbnail(_ data: Data?, for id: UUID?) {
+        guard id == nil || presets.contains(where: { $0.id == id }),
+              data == nil || data!.count <= 256 * 1024 else { return }
+        versionThumbnails[id?.uuidString ?? "base"] = data
+        persistThumbnails()
+    }
+
+    private struct VersionsArchive: Codable {
+        var base: Model
+        var presets: [DialPreset<Model>]
+        var activeID: UUID?
+        var baseName: String
+    }
+
+    private func persistVersions() {
+        guard let persistenceKey else { return }
+        let archive = VersionsArchive(base: baseValues, presets: presets,
+                                      activeID: activePresetID, baseName: baseVersionName)
+        guard let data = try? JSONEncoder().encode(archive) else { return }
+        UserDefaults.standard.set(data, forKey: persistenceKey)
+    }
+
+    private func persistThumbnails() {
+        guard let persistenceKey else { return }
+        UserDefaults.standard.set(versionThumbnails, forKey: persistenceKey + ".thumbnails")
+    }
+
+    private func restoreVersions() {
+        guard let persistenceKey,
+              let data = UserDefaults.standard.data(forKey: persistenceKey),
+              let archive = try? JSONDecoder().decode(VersionsArchive.self, from: data),
+              Set(archive.presets.map(\.id)).count == archive.presets.count else { return }
+        func normalized(_ model: Model) -> Model {
+            var value = dialCopyModel(model)
+            for control in controls { control.node.normalize(current: &value, fallback: baseValues) }
+            return value
+        }
+        let restoredBase = normalized(archive.base)
+        let restoredPresets = archive.presets.map {
+            DialPreset(id: $0.id, name: $0.name, values: normalized($0.values))
+        }
+        baseValues = restoredBase
+        presets = restoredPresets
+        baseVersionName = archive.baseName.isEmpty ? "V1" : archive.baseName
+        activePresetID = presets.contains(where: { $0.id == archive.activeID }) ? archive.activeID : nil
+        applyInternalValueChange(activePresetID.flatMap { id in presets.first { $0.id == id }?.values } ?? baseValues)
+        let keys = Set(presets.map { $0.id.uuidString } + ["base"])
+        versionThumbnails = (UserDefaults.standard.dictionary(forKey: persistenceKey + ".thumbnails") as? [String: Data] ?? [:])
+            .filter { keys.contains($0.key) && $0.value.count <= 256 * 1024 }
     }
 
     public func copyInstructionText() -> String {
@@ -136,24 +219,16 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             return ""
         }
 
-        return """
-        Update the DialKit configuration for \"\(name)\" with these values:
-
-        ```json
-        \(json)
-        ```
-
-        Apply these values as the new defaults in the DialKit configuration.
-        """
+        return DialKitCopyInstruction.make(panelName: name, valuesJSON: json)
     }
 
     package var nextPresetName: String {
-        let names = Set(presets.map(\.name))
+        let names = Set(presets.map(\.name) + [baseVersionName])
         var version = presets.count + 2
-        while names.contains("Version \(version)") {
+        while names.contains("V\(version)") || names.contains("Version \(version)") {
             version += 1
         }
-        return "Version \(version)"
+        return "V\(version)"
     }
 
     package var presetSummaries: [DialPresetSummary] {
@@ -187,6 +262,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     fileprivate func valuesDidChange() {
         guard !isApplyingInternalChange else { return }
         synchronizeValues()
+        persistVersions()
     }
 
     private func applyInternalValueChange(_ newValue: Model) {

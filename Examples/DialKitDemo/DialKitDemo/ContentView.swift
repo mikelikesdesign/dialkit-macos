@@ -66,6 +66,7 @@ final class CardDemoModel: ObservableObject {
             name: "Card",
             initial: CardModel(),
             controls: CardModel.controls,
+            persistKey: "card-demo",
             onAction: { handleAction?($0) }
         )
         handleAction = { [weak self] path in
@@ -95,13 +96,17 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
+            #if os(macOS)
+            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+            #else
             Color(.systemGroupedBackground).ignoresSafeArea()
+            #endif
 
             VStack(spacing: 24) {
                 card
                     .padding(.horizontal, 24)
 
-                Text("Edit values in the Dialkit macOS inspector.\nChanges appear here live.")
+                Text("Edit values in the Dialkit macOS inspector.\nSave a version, change the design, and compare previews.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

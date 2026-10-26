@@ -513,7 +513,7 @@ final class DialKitInAppUITests: XCTestCase {
 
         XCTAssertEqual(
             dialActivePresetName(activePresetID: nil, presets: [first]),
-            "Version 1"
+            "V1"
         )
     }
 

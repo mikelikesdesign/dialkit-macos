@@ -33,52 +33,42 @@ enum InspectorDraft {
 }
 
 func copyInstructionText(for panel: DialKitPanelSnapshot) -> String {
-    let values = copyLines(for: panel.controls, indent: "")
-    guard !values.isEmpty else {
-        return panel.name
+    if let instruction = panel.copyInstructionText, !instruction.isEmpty {
+        return instruction
     }
 
-    return ([panel.name] + values).joined(separator: "\n")
+    // Older agents provide only control snapshots. Keep their stable paths and
+    // raw values; display labels, rounded strings, and units aren't code defaults.
+    let values = copyValues(for: panel.controls)
+    guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys]),
+          let json = String(data: data, encoding: .utf8) else { return "" }
+    return DialKitCopyInstruction.make(panelName: panel.name, valuesJSON: json)
 }
 
-func copyLines(for controls: [DialKitControlSnapshot], indent: String) -> [String] {
-    controls.flatMap { control -> [String] in
+private func copyValues(for controls: [DialKitControlSnapshot]) -> [String: Any] {
+    var values: [String: Any] = [:]
+    for control in controls {
         switch control.kind {
         case let .group(_, children):
-            return ["\(indent)\(control.label):"] + copyLines(for: children, indent: "\(indent)  ")
-        case let .slider(value, _, _, step, unit):
-            return ["\(indent)\(control.label): \(formatted(value, step: step, unit: unit))"]
+            values.merge(copyValues(for: children)) { _, new in new }
+        case let .slider(value, _, _, _, _):
+            values[control.path] = value
         case let .toggle(value):
-            return ["\(indent)\(control.label): \(value ? "On" : "Off")"]
+            values[control.path] = value
         case let .text(value, _), let .color(value), let .select(value, _):
-            return ["\(indent)\(control.label): \(value)"]
+            values[control.path] = value
         case let .spring(value):
-            return ["\(indent)\(control.label): \(copyDescription(for: value))"]
+            values[control.path] = copyJSON(value)
         case let .transition(value):
-            return ["\(indent)\(control.label): \(copyDescription(for: value))"]
+            values[control.path] = copyJSON(value)
         case .action:
-            return []
+            break
         }
     }
+    return values
 }
 
-func copyDescription(for spring: DialKitSpringValue) -> String {
-    switch spring {
-    case let .time(duration, bounce):
-        return "time(duration: \(formatted(duration, step: 0.01, unit: "s")), bounce: \(formatted(bounce, step: 0.01, unit: nil)))"
-    case let .physics(stiffness, damping, mass):
-        return "physics(stiffness: \(formatted(stiffness, step: 1, unit: nil)), damping: \(formatted(damping, step: 1, unit: nil)), mass: \(formatted(mass, step: 0.1, unit: nil)))"
-    }
-}
-
-func copyDescription(for transition: DialKitTransitionValue) -> String {
-    switch transition {
-    case let .easing(duration, bezier):
-        let points = [bezier.x1, bezier.y1, bezier.x2, bezier.y2]
-            .map { formatted($0, step: 0.01, unit: nil) }
-            .joined(separator: ", ")
-        return "easing(duration: \(formatted(duration, step: 0.01, unit: "s")), bezier: \(points))"
-    case let .spring(spring):
-        return "spring(\(copyDescription(for: spring)))"
-    }
+private func copyJSON<Value: Encodable>(_ value: Value) -> Any? {
+    guard let data = try? JSONEncoder().encode(value) else { return nil }
+    return try? JSONSerialization.jsonObject(with: data)
 }

@@ -20,16 +20,70 @@ final class DialKitMacOSAppTests: XCTestCase {
         XCTAssertNil(DialNumber.parse("inf"))
     }
 
-    func testCopyPreservesFineSliderAndSpringValues() {
+    func testCopyPreservesFineSliderAndSpringValues() throws {
         let panel = DialKitPanelSnapshot(id: UUID(), name: "Fine", controls: [
             .init(path: "value", label: "Value", kind: .slider(value: 0.125, lowerBound: 0, upperBound: 1, step: 0.001, unit: nil)),
             .init(path: "spring", label: "Spring", kind: .spring(value: .physics(stiffness: 200.125, damping: 20.375, mass: 0.125)))
         ], presets: [], activePresetID: nil, nextPresetName: "Version 2")
         let text = copyInstructionText(for: panel)
-        XCTAssertTrue(text.contains("Value: 0.125"))
-        XCTAssertTrue(text.contains("200.125"))
-        XCTAssertTrue(text.contains("20.375"))
-        XCTAssertTrue(text.contains("mass: 0.125"))
+        let json = try copiedValues(text)
+        XCTAssertEqual(json["value"] as? Double, 0.125)
+        let spring = try XCTUnwrap(json["spring"] as? [String: Any])
+        let physics = try XCTUnwrap(spring["physics"] as? [String: Double])
+        XCTAssertEqual(physics["stiffness"], 200.125)
+        XCTAssertEqual(physics["damping"], 20.375)
+        XCTAssertEqual(physics["mass"], 0.125)
+        XCTAssertTrue(text.contains("Apply these values as the new defaults"))
+        XCTAssertTrue(text.contains("DialPanelState"))
+    }
+
+    func testLegacyCopyUsesStablePathsTypedValuesAndEscapedText() throws {
+        let panel = DialKitPanelSnapshot(id: UUID(), name: "Card", controls: [
+            .init(path: "layout", label: "Layout", kind: .group(collapsed: true, controls: [
+                .init(path: "layout.radius", label: "Corner Radius", kind: .slider(value: 12.34567, lowerBound: 0, upperBound: 64, step: 1, unit: "pt")),
+                .init(path: "layout.visible", label: "Visible", kind: .toggle(value: false))
+            ])),
+            .init(path: "title", label: "Display Title", kind: .text(value: "Hello \"world\"\nNext line", placeholder: nil)),
+            .init(path: "replay", label: "Replay", kind: .action)
+        ], presets: [], activePresetID: nil, nextPresetName: "V2")
+        let json = try copiedValues(copyInstructionText(for: panel))
+        XCTAssertEqual(json["layout.radius"] as? Double, 12.34567)
+        XCTAssertEqual(json["layout.visible"] as? Bool, false)
+        XCTAssertEqual(json["title"] as? String, "Hello \"world\"\nNext line")
+        XCTAssertEqual(Set(json.keys), ["layout.radius", "layout.visible", "title"])
+    }
+
+    func testRemoteCopyMatchesModelAfterEditsAndVersionSwitches() async throws {
+        struct Card: Codable, Equatable { var radius = 10.125 }
+        let state = DialPanelState(name: "Card", initial: Card(), controls: [
+            .group("layout", children: [.slider("cornerRadius", keyPath: \.radius, range: 0...64, step: 0.001)])
+        ])
+        let service = DialKitInspectorService(port: nil)
+        defer { DialKitAgent.shared.stop() }
+        try await connect(to: service)
+        func export() async throws -> String {
+            let panel = try XCTUnwrap(DialStore.shared.remoteSnapshot(appName: "Test").panels.first { $0.id == state.id })
+            let transported = try JSONDecoder().decode(DialKitPanelSnapshot.self, from: JSONEncoder().encode(panel))
+            let text = try await service.requestCopyInstruction(for: transported)
+            XCTAssertEqual(text, state.copyInstructionText())
+            return text
+        }
+        state.savePreset(named: "Variant")
+        state.values.radius = 31.875
+        let savedExport = try await export()
+        XCTAssertEqual(try copiedValues(savedExport)["radius"] as? Double, 31.875)
+        state.clearActivePreset()
+        let baseExport = try await export()
+        let base = try copiedValues(baseExport)
+        XCTAssertEqual(base["radius"] as? Double, 10.125)
+        XCTAssertNil(base["layout.cornerRadius"], "Use the model key, not a presentation-only group path")
+    }
+
+    private func copiedValues(_ instruction: String) throws -> [String: Any] {
+        let start = try XCTUnwrap(instruction.range(of: "```json\n"))
+        let end = try XCTUnwrap(instruction.range(of: "\n```", range: start.upperBound..<instruction.endIndex))
+        let data = Data(instruction[start.upperBound..<end.lowerBound].utf8)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
     func testColorDraftCommitNormalizesValidEditsAndRevertsInvalidEdits() {

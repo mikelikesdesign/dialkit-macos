@@ -3,7 +3,7 @@ import DialkitmacOSProtocol
 
 package extension AnyDialPanelBox {
     var remoteSnapshot: DialKitPanelSnapshot {
-        DialKitPanelSnapshot(
+        var snapshot = DialKitPanelSnapshot(
             id: id,
             name: name,
             controls: controls.map(DialKitControlSnapshot.init(resolved:)),
@@ -11,6 +11,11 @@ package extension AnyDialPanelBox {
             activePresetID: activePresetID,
             nextPresetName: nextPresetName
         )
+        snapshot.baseVersionName = baseVersionName
+        snapshot.supportsVersionGallery = true
+        snapshot.supportsAppVersionOverview = true
+        snapshot.supportsCopyInstructionRequests = true
+        return snapshot
     }
 
     func setRemoteControlValue(path: String, value: DialKitControlValue) -> Bool {

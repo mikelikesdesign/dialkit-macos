@@ -73,6 +73,9 @@ private enum DialTheme {
     static let textRoot = ink
     static let textSection = ink.opacity(0.70)
     static let textLabel = ink.opacity(0.70)
+    static let textInputIdle = adaptive(light: .black.withAlphaComponent(0.60), dark: .white.withAlphaComponent(0.70))
+    static let textInputPlaceholder = adaptive(light: .black.withAlphaComponent(0.35), dark: .white.withAlphaComponent(0.40))
+    static let textInputFocusRing = adaptive(light: .black.withAlphaComponent(0.55), dark: .white.withAlphaComponent(0.60))
     static let textMuted = adaptive(light: .black.withAlphaComponent(0.55), dark: .white.withAlphaComponent(0.40))
     static let shadow = adaptive(light: .black.withAlphaComponent(0.08), dark: .black.withAlphaComponent(0.45))
 
@@ -282,14 +285,13 @@ private struct PanelControlsView: View {
     @EnvironmentObject private var service: DialKitInspectorService
     let panel: DialKitPanelSnapshot
 
-    @State private var copiedState = false
     @State private var expandedGroups: [String: Bool] = [:]
 
     var body: some View {
         let accordionIDs = accordionIDs(in: panel.controls)
 
         VStack(alignment: .leading, spacing: 0) {
-            toolbar
+            VersionGalleryView(panel: panel)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
 
@@ -320,98 +322,6 @@ private struct PanelControlsView: View {
                 expansionBinding: expansionBinding
             )
         }
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 6) {
-            Button {
-                // Resolve the automatic name in the app so rapid saves cannot
-                // reuse a name from a snapshot that is still in flight.
-                service.savePreset(panelID: panel.id, name: "")
-            } label: {
-                DialAddVersionIcon()
-                    .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                    .frame(width: 18, height: 18)
-                    .foregroundStyle(DialTheme.textLabel)
-                    .frame(width: 36, height: 36)
-                    .background(DialRowBackground(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Save \(panel.nextPresetName)")
-            .help("Save \(panel.nextPresetName)")
-
-            Menu {
-                Picker("Preset", selection: presetSelection) {
-                    Text("Version 1")
-                        .tag(Optional<UUID>.none)
-
-                    ForEach(panel.presets) { preset in
-                        Text(preset.name)
-                            .tag(Optional(preset.id))
-                    }
-                }
-
-                if let activePresetID = panel.activePresetID {
-                    Divider()
-                    Button("Delete Current Preset", role: .destructive) {
-                        service.deletePreset(panelID: panel.id, presetID: activePresetID)
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(activePresetName)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .opacity(0.6)
-                }
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(DialTheme.textLabel)
-                .frame(height: 36)
-                .padding(.horizontal, 12)
-                .background(DialRowBackground(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                copyTextToPasteboard(copyInstructionText(for: panel))
-                copiedState = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                    copiedState = false
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: copiedState ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Copy")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                .foregroundStyle(DialTheme.textLabel)
-                .frame(height: 36)
-                .padding(.horizontal, 12)
-                .background(DialRowBackground(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private var presetSelection: Binding<UUID?> {
-        Binding {
-            panel.activePresetID
-        } set: { selection in
-            if let selection {
-                service.loadPreset(panelID: panel.id, presetID: selection)
-            } else {
-                service.clearActivePreset(panelID: panel.id)
-            }
-        }
-    }
-
-    private var activePresetName: String {
-        panel.presets.first(where: { $0.id == panel.activePresetID })?.name ?? "Version 1"
     }
 
     private func expansionBinding(id: String, defaultOpen: Bool) -> Binding<Bool> {
@@ -491,6 +401,7 @@ private struct ControlInspectorView: View {
             DialTextRow(title: control.label, value: value, placeholder: placeholder ?? "") {
                 service.setControlValue(panelID: panelID, path: control.path, value: .string($0))
             }
+            .id(service.snapshot?.panels.first(where: { $0.id == panelID })?.activePresetID)
         case let .color(value):
             DialColorRow(title: control.label, hexValue: value) {
                 service.setControlValue(panelID: panelID, path: control.path, value: .string($0))
@@ -549,7 +460,7 @@ private struct ControlInspectorView: View {
     }
 }
 
-/// Matches ICON_ADD_PRESET in Josh Puckett's DialKit (src/icons.ts).
+/// Matches the web add-version outline.
 private struct DialAddVersionIcon: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -833,7 +744,7 @@ private struct DialTextRow: View {
     // round-trip before appearing. Changes are sent while typing, but the field
     // only re-syncs from the remote value when it is not focused.
     @State private var draft: String
-    @FocusState private var isFocused: Bool
+    @State private var isFocused = false
 
     init(title: String, value: String, placeholder: String, onChange: @escaping (String) -> Void) {
         self.title = title
@@ -844,18 +755,23 @@ private struct DialTextRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(DialTheme.textLabel)
+                .foregroundStyle(DialTheme.textInputIdle)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 18, alignment: .top)
 
-            TextField(placeholder, text: $draft)
-                .textFieldStyle(.plain)
-                .multilineTextAlignment(.trailing)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(DialTheme.textLabel)
-                .tint(DialTheme.ink)
-                .focused($isFocused)
+            GrowingTextInput(text: $draft, placeholder: placeholder, label: title,
+                             color: NSColor(isFocused ? DialTheme.ink : DialTheme.textInputIdle),
+                             placeholderColor: NSColor(DialTheme.textInputPlaceholder)) { focused in
+                isFocused = focused
+            }
+                .overlay(alignment: .bottom) {
+                    if isFocused {
+                        Rectangle().fill(DialTheme.textInputFocusRing).frame(height: 1).padding(.leading, 4)
+                    }
+                }
                 .onChange(of: draft) { _, newValue in
                     guard isFocused, newValue != value else { return }
                     onChange(newValue)
@@ -872,7 +788,8 @@ private struct DialTextRow: View {
                     }
                 }
         }
-        .frame(height: 36)
+        .padding(.vertical, 9)
+        .frame(minHeight: 36)
         .padding(.horizontal, 12)
         .background(DialRowBackground(cornerRadius: 8))
     }

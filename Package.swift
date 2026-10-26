@@ -8,6 +8,7 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
+        .executable(name: "dialkit-demo", targets: ["DialKitDemo"]),
         .library(
             name: "DialkitmacOS",
             targets: ["DialkitmacOS"]
@@ -38,6 +39,8 @@ let package = Package(
         )
     ],
     targets: [
+        .target(name: "DialkitmacOSVersionUI", path: "Sources/DialKitVersionUI"),
+        .executableTarget(name: "DialKitDemo", dependencies: ["DialkitmacOS", "DialkitmacOSAgent"], path: "Examples/DialKitDemo/DialKitDemo"),
         .target(
             name: "DialkitmacOSProtocol",
             path: "Sources/DialKitProtocol"
@@ -59,12 +62,12 @@ let package = Package(
         ),
         .target(
             name: "DialkitmacOSAgent",
-            dependencies: ["DialkitmacOSCore", "DialkitmacOSProtocol"],
+            dependencies: ["DialkitmacOSCore", "DialkitmacOSProtocol", "DialkitmacOSVersionUI"],
             path: "Sources/DialKitAgent"
         ),
         .executableTarget(
             name: "DialkitmacOSApp",
-            dependencies: ["DialkitmacOSProtocol"],
+            dependencies: ["DialkitmacOSProtocol", "DialkitmacOSVersionUI"],
             path: "Sources/DialKitMacOSApp",
             resources: [.copy("Resources/AppIcon.icns")]
         ),

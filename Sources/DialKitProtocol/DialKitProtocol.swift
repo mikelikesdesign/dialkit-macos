@@ -41,6 +41,13 @@ public struct DialKitPanelSnapshot: Codable, Equatable, Identifiable {
     public var presets: [DialKitPresetSnapshot]
     public var activePresetID: UUID?
     public var nextPresetName: String
+    public var baseVersionName: String?
+    public var supportsVersionGallery: Bool?
+    public var supportsAppVersionOverview: Bool?
+    public var supportsCopyInstructionRequests: Bool?
+    /// Export generated from the current model, preserving its actual Codable keys.
+    /// Older agents omit this; inspectors can export the control paths instead.
+    public var copyInstructionText: String?
 
     public init(
         id: UUID,
@@ -149,14 +156,34 @@ public enum DialKitTransitionValue: Codable, Equatable {
     case spring(DialKitSpringValue)
 }
 
+public struct DialKitCaptureFrame: Codable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x; self.y = y; self.width = width; self.height = height
+    }
+}
+
 public enum DialKitAgentMessage: Codable, Equatable {
     case hello(DialKitSessionSnapshot)
     case snapshot(DialKitSessionSnapshot)
     case log(String)
+    case versionCaptureFrame(DialKitCaptureFrame?)
+    case versionOverviewState(panelID: UUID, isPresented: Bool)
+    case versionThumbnail(panelID: UUID, presetID: UUID?, data: Data?)
+    case copyInstructionChunk(requestID: UUID, index: Int, data: Data, isLast: Bool)
+    case copyInstructionFailed(requestID: UUID, reason: String)
 }
 
 public enum DialKitInspectorMessage: Codable, Equatable {
     case requestSnapshot
+    case requestCopyInstruction(panelID: UUID, requestID: UUID)
+    case setVersionOverview(panelID: UUID, isPresented: Bool, dark: Bool)
+    case requestVersionThumbnails(panelID: UUID)
+    case captureVersionThumbnail(panelID: UUID)
+    case renameVersion(panelID: UUID, presetID: UUID?, name: String)
     case setControlValue(panelID: UUID, path: String, value: DialKitControlValue, editID: UUID? = nil)
     case setMotionComponent(panelID: UUID, path: String, component: DialKitMotionComponent, editID: UUID? = nil)
     case triggerAction(panelID: UUID, path: String)
@@ -209,7 +236,8 @@ public enum DialKitWireCodec {
                         guard snapshot.panels.allSatisfy({ $0.controls.allSatisfy { $0.kind.isValid } }) else {
                             throw DialKitWireError.invalidSnapshot
                         }
-                    case .log: break
+                    case .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
+                         .copyInstructionChunk, .copyInstructionFailed: break
                     }
                 }
                 messages.append(message)
