@@ -15,9 +15,9 @@ enum SourceSaveFolders {
 
     /// The allowed folder that holds `file`. The deepest one wins, so a project allowed
     /// inside a larger folder keeps its own scope.
-    static func allowedRoot(for file: String, allowed: [URL] = allowed) -> URL? {
+    static func allowedRoot(for file: String, allowed folders: [URL]? = nil) -> URL? {
         let path = normalized(URL(fileURLWithPath: file)).path
-        return allowed
+        return (folders ?? allowed)
             .map(normalized)
             .filter { contains($0, path: path) }
             .max { $0.path.count < $1.path.count }
