@@ -189,6 +189,9 @@ struct SaveChangesButtons: View {
         let edits: [DialKitSourceEdit]
         let result: SourceSaver.Outcome
         switch outcome {
+        case .failure(is CancellationError):
+            save = .idle
+            return
         case let .failure(error):
             showSave(.failed(detail: "Nothing could be saved: \(error.localizedDescription)"), for: Self.feedbackLong)
             service.note("Save changes: \(error.localizedDescription)")
