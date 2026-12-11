@@ -12,8 +12,6 @@ To get started quickly, ask your coding agent to connect Dialkit macOS to your X
 
 This Swift package is based on the original [DialKit repository](https://github.com/joshpuckett/dialkit) by [Josh Puckett](https://github.com/joshpuckett).
 
-[Quick start](#quick-start) · [Installation](#installation) · [Code example](#code-example) · [Running the inspector](#running-the-inspector) · [Save changes](#save-changes) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
-
 ## Overview
 
 Tuning values inside a phone-sized screen means the controls cover the thing you are tuning. Moving the controls to a Mac window gives you a full-size panel with proper sliders, a real color picker, and text fields you can actually type in, while you keep an unobstructed view of your app. The inspector UI runs in a separate process; the agent is started only in debug builds in the examples below.
