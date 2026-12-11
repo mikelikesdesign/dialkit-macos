@@ -182,7 +182,7 @@ struct VersionActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 13, weight: .medium))
             .foregroundStyle(inverted ? (scheme == .dark ? Color.black : .white) : Color.primary.opacity(primary || hovered || selected ? 1 : 0.7))
             .frame(height: 32)
             .background(inverted ? Color.primary.opacity(hovered ? 0.88 : 1) : Color.primary.opacity(configuration.isPressed || selected ? 0.11 : hovered ? 0.08 : 0.05),
