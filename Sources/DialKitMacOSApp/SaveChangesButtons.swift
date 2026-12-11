@@ -80,9 +80,9 @@ struct SaveChangesButtons: View {
                     // Like web, a failure swaps the whole face instead of morphing.
                     HStack(spacing: 6) {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
-                            .frame(width: 15, height: 15)
+                            .frame(width: 16, height: 16)
                         Text(saveLabel)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                             .monospacedDigit()
                             .lineLimit(1)
                     }
@@ -91,8 +91,8 @@ struct SaveChangesButtons: View {
                     // The icon moves idle → saving → saved and the label morphs.
                     HStack(spacing: 6) {
                         DialAnimatedSaveIcon(state: saveIconState)
-                            .frame(width: 15, height: 15)
-                        DialMorphLabel(text: saveLabel, size: 13)
+                            .frame(width: 16, height: 16)
+                        DialMorphLabel(text: saveLabel, size: 14)
                     }
                     .transition(.opacity)
                 }
@@ -266,7 +266,7 @@ struct SaveChangesButtons: View {
                 CopyParametersIcon(copied: copied)
             }
             .labelStyle(.titleAndIcon)
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: 14, weight: .medium))
             .frame(maxWidth: wide ? .infinity : nil)
             .frame(width: wide ? nil : 32)
             .animation(.easeOut(duration: 0.18), value: copy)
