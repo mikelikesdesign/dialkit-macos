@@ -223,7 +223,8 @@ public final class DialKitAgent {
         switch message {
         case .requestSnapshot:
             sendSnapshot()
-        case .setControlValue, .setMotionComponent, .triggerAction, .renameVersion, .requestCopyInstruction:
+        case .setControlValue, .setMotionComponent, .triggerAction, .renameVersion, .requestCopyInstruction,
+             .requestKeyedCopyInstruction, .requestSourceEdits, .markSourceSaved:
             // Preserve wire order across delayed captures and version changes.
             let previous = versionTask
             let sourceConnection = connection
@@ -261,22 +262,42 @@ public final class DialKitAgent {
             DialStore.shared.panels.first { $0.id == panelID }?.renameVersion(id: presetID, name: name)
             sendSnapshot()
         case let .requestCopyInstruction(panelID, requestID):
+            sendCopyInstruction(panelID: panelID, requestID: requestID, keys: nil)
+        case let .requestKeyedCopyInstruction(panelID, requestID, keys):
+            sendCopyInstruction(panelID: panelID, requestID: requestID, keys: Set(keys))
+        case let .requestSourceEdits(panelID, requestID):
             guard let panel = DialStore.shared.panels.first(where: { $0.id == panelID }) else {
-                send(.copyInstructionFailed(requestID: requestID, reason: "The panel is no longer available."))
+                send(.sourceEditsFailed(requestID: requestID, reason: "The panel is no longer available."))
                 return
             }
-            let text = panel.copyInstructionText
-            guard !text.isEmpty, text.utf8.count <= DialKitCopyTransfer.maximumBytes else {
-                send(.copyInstructionFailed(requestID: requestID, reason: "Could not export parameters within the 16 MiB copy limit."))
+            let reply = DialKitAgentMessage.sourceEdits(requestID: requestID, edits: panel.sourceEdits)
+            guard (try? DialKitWireCodec.encode(reply)) != nil else {
+                send(.sourceEditsFailed(requestID: requestID, reason: "The changed values are too large to send."))
                 return
             }
-            let data = Data(text.utf8)
-            for offset in stride(from: 0, to: data.count, by: DialKitCopyTransfer.chunkBytes) {
-                let end = min(data.count, offset + DialKitCopyTransfer.chunkBytes)
-                send(.copyInstructionChunk(requestID: requestID, index: offset / DialKitCopyTransfer.chunkBytes,
-                                           data: data.subdata(in: offset..<end), isLast: end == data.count))
-            }
+            send(reply)
+        case let .markSourceSaved(panelID, edits):
+            DialStore.shared.panels.first { $0.id == panelID }?.markSourceSaved(edits)
+            sendSnapshot()
         default: break
+        }
+    }
+
+    private func sendCopyInstruction(panelID: UUID, requestID: UUID, keys: Set<String>?) {
+        guard let panel = DialStore.shared.panels.first(where: { $0.id == panelID }) else {
+            send(.copyInstructionFailed(requestID: requestID, reason: "The panel is no longer available."))
+            return
+        }
+        let text = keys.map { panel.copyInstructionText(keys: $0) } ?? panel.copyInstructionText
+        guard !text.isEmpty, text.utf8.count <= DialKitCopyTransfer.maximumBytes else {
+            send(.copyInstructionFailed(requestID: requestID, reason: "Could not export parameters within the 16 MiB copy limit."))
+            return
+        }
+        let data = Data(text.utf8)
+        for offset in stride(from: 0, to: data.count, by: DialKitCopyTransfer.chunkBytes) {
+            let end = min(data.count, offset + DialKitCopyTransfer.chunkBytes)
+            send(.copyInstructionChunk(requestID: requestID, index: offset / DialKitCopyTransfer.chunkBytes,
+                                       data: data.subdata(in: offset..<end), isLast: end == data.count))
         }
     }
 
@@ -411,7 +432,7 @@ public final class DialKitAgent {
                 if case .hello = message { outgoing = .hello(cleaned.snapshot) }
                 else { outgoing = .snapshot(cleaned.snapshot) }
             case .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
-                 .copyInstructionChunk, .copyInstructionFailed: outgoing = message
+                 .copyInstructionChunk, .copyInstructionFailed, .sourceEdits, .sourceEditsFailed: outgoing = message
             }
             let data = try DialKitWireCodec.encode(outgoing)
             connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in

@@ -15,6 +15,10 @@ package extension AnyDialPanelBox {
         snapshot.supportsVersionGallery = true
         snapshot.supportsAppVersionOverview = true
         snapshot.supportsCopyInstructionRequests = true
+        if let site = sourceSite {
+            snapshot.sourceSite = site
+            snapshot.hasSourceChanges = hasSourceChanges
+        }
         return snapshot
     }
 

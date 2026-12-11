@@ -12,7 +12,7 @@ To get started quickly, ask your coding agent to connect Dialkit macOS to your X
 
 This Swift package is based on the original [DialKit repository](https://github.com/joshpuckett/dialkit) by [Josh Puckett](https://github.com/joshpuckett).
 
-[Quick start](#quick-start) · [Installation](#installation) · [Code example](#code-example) · [Running the inspector](#running-the-inspector) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Installation](#installation) · [Code example](#code-example) · [Running the inspector](#running-the-inspector) · [Save changes](#save-changes) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
 
 ## Overview
 
@@ -25,7 +25,7 @@ If you would rather have the dials inside your app as a drawer, take a look at t
 1. Add this package to your app and start the debug agent.
 2. Describe the values you want to tune with a `DialPanelState`, and use `dial.values` when rendering your interface.
 3. Run the inspector on your Mac and edit the panel it receives.
-4. Copy the values you want to keep and apply them to your model’s defaults in source code.
+4. Press **Save changes** to write the values you want to keep into your Swift code, or copy them for your coding agent.
 
 The agent connects to the inspector over localhost, sends it your panels, and applies edits as they come back. The inspector accepts connections only on loopback, and the agent reconnects automatically after either process restarts. Your app needs this integration to expose controls; the inspector cannot discover tunable values in an arbitrary app.
 
@@ -435,7 +435,7 @@ let dial = DialPanelState(
 )
 ```
 
-Persistence uses the connected app’s local preferences. Omit `persistKey` for in-memory versions. Reuse a key only for the same model schema; incompatible stored data falls back to the initial model. There is no automatic source-code update.
+Persistence uses the connected app’s local preferences. Omit `persistKey` for in-memory versions. Reuse a key only for the same model schema; incompatible stored data falls back to the initial model. To write tuned values back into your code, use [Save changes](#save-changes).
 
 The **Copy parameters** button copies the current version’s model values as JSON, followed by an instruction to apply them as Swift source defaults. Paste this into your coding assistant to update the model or initial value passed to `DialPanelState`. Copying does not modify source files. The button briefly shows **Copied**, and is disabled while the overview is open. The inspector requests the full model only when Copy is clicked, using bounded chunks with a 16 MiB total limit. Failed transfers leave the clipboard unchanged and show an error; large exports do not prevent the inspector from connecting.
 
@@ -444,6 +444,25 @@ App code can manage versions with `savePreset(named:)`, `loadPreset(id:)`, `clea
 The localhost protocol trusts other processes on your Mac; it does not authenticate peers. Use it only with trusted development apps, keep the agent disabled in production builds, and avoid including secrets in tuning models or captured views. Copy exports include all Codable model properties, including properties without controls. Opt-in version persistence stores those models and previews in local preferences, without encryption.
 
 For Combine input, use `publisher.assign(to: &dial.$values)` and deliver UI updates on the main queue. These assignments validate motion values and update the selected preset; the subscription is cancelled when the panel is released. The `$values` projection supports normal Combine operators and has the concrete type `DialPanelValues<Model>.Publisher`. Prefer type inference or `eraseToAnyPublisher()` when storing it, rather than an explicit `Published<Model>.Publisher` annotation.
+
+## Save changes
+
+**Save changes** writes the values you tuned straight into your Swift code, so you don't need to paste a prompt into an AI agent. Your next build starts with the new values. It works like Save changes in [dialkit-ios](https://github.com/mikelikesdesign/dialkit-ios) and DialKit web, but needs no helper: the inspector already runs on the Mac that holds your code, so it edits the file itself.
+
+When the connected app was built in Debug, the panel shows a wide **Save changes** button next to an icon-only **Copy parameters** button. Save changes is dimmed when every value already matches your code. Press it and it reads **Saving…**, then **Saved**. The footer says what was written, such as `Saved 2 values to Sources/CardView.swift`.
+
+The first time you save from a project, an Open panel asks which folder the inspector may write to, starting at the folder that holds your `.xcodeproj` or git checkout. Choose **Allow**. After that, saves from that folder go straight through. To choose again, Control-click **Save changes** and pick **Choose Save Folder Again**.
+
+### What gets written
+
+`DialPanelState` records the file and line that create it (`#filePath` in Debug builds; Release builds record only `#fileID`, so they never show Save changes). For each value that differs from your code, the inspector looks, in order, at:
+
+1. a labeled argument in the panel's `initial:` value, such as `initial: CardModel(cornerRadius: 24)`;
+2. the property's default in the model's declaration, such as `var cornerRadius = 24.0`, in any Swift file under the allowed folder.
+
+It replaces number, Bool and string literals, and `DialSpring` and `DialTransition` values, and leaves the rest of the file untouched. Nested model structs work the same way. Anything else, such as a value computed in code or a property without a default, is skipped: the button reads **Saved 3 of 4** (or **Couldn't save**), the footer lists what was skipped and why, and for the next 10 seconds the filled Copy button copies just the values that weren't written.
+
+The inspector only edits `.swift` files inside the allowed folder, skips build output and dependency folders (`.build`, `DerivedData`, `SourcePackages`, `Pods` and similar), only changes the model type of a real `DialPanelState` call, and leaves a file alone if it changed on disk while saving. Both the app and the inspector need this version of the package; with an older agent the inspector shows only Copy parameters.
 
 ## Debug and release builds
 

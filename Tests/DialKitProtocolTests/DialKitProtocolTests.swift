@@ -91,3 +91,44 @@ final class DialKitProtocolTests: XCTestCase {
         XCTAssertTrue(buffer.isEmpty)
     }
 }
+
+final class DialKitSourceSaveProtocolTests: XCTestCase {
+    func testSaveMessagesRoundTrip() throws {
+        let edit = DialKitSourceEdit(key: "spring", old: .object(["time": .object(["duration": .number(0.3)])]),
+                                     new: .object(["time": .object(["duration": .number(0.5)])]))
+        let inspector: [DialKitInspectorMessage] = [
+            .requestSourceEdits(panelID: UUID(), requestID: UUID()),
+            .markSourceSaved(panelID: UUID(), edits: [edit]),
+            .requestKeyedCopyInstruction(panelID: UUID(), requestID: UUID(), keys: ["a", "b"])
+        ]
+        for message in inspector {
+            var buffer = try DialKitWireCodec.encode(message)
+            XCTAssertEqual(try DialKitWireCodec.decodeAvailableMessages(from: &buffer, as: DialKitInspectorMessage.self), [message])
+        }
+        let agent: [DialKitAgentMessage] = [
+            .sourceEdits(requestID: UUID(), edits: [edit, DialKitSourceEdit(key: "on", old: .bool(true), new: .bool(false))]),
+            .sourceEditsFailed(requestID: UUID(), reason: "gone")
+        ]
+        for message in agent {
+            var buffer = try DialKitWireCodec.encode(message)
+            XCTAssertEqual(try DialKitWireCodec.decodeAvailableMessages(from: &buffer, as: DialKitAgentMessage.self), [message])
+        }
+    }
+
+    func testPanelsWithoutSaveDetailsStillDecode() throws {
+        var panel = DialKitPanelSnapshot(id: UUID(), name: "Old", controls: [], presets: [],
+                                         activePresetID: nil, nextPresetName: "V2")
+        XCTAssertNil(try JSONDecoder().decode(DialKitPanelSnapshot.self, from: JSONEncoder().encode(panel)).sourceSite)
+        panel.sourceSite = DialKitSourceSite(file: "/tmp/Card.swift", line: 12, modelType: "App.CardModel")
+        panel.hasSourceChanges = true
+        XCTAssertEqual(try JSONDecoder().decode(DialKitPanelSnapshot.self, from: JSONEncoder().encode(panel)), panel)
+    }
+
+    func testEditsListOnlyChangedKeys() {
+        struct Model: Codable { var a = 1.0; var b = "x"; var c = true }
+        var changed = Model()
+        changed.b = "y"
+        XCTAssertEqual(dialKitSourceEdits(values: changed, defaults: Model()),
+                       [DialKitSourceEdit(key: "b", old: .string("x"), new: .string("y"))])
+    }
+}

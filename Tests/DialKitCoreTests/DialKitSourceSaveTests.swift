@@ -1,0 +1,96 @@
+import XCTest
+import DialkitmacOSProtocol
+@testable import DialkitmacOSCore
+
+@MainActor
+final class DialKitSourceSaveTests: XCTestCase {
+    struct Model: Codable, Equatable {
+        var radius = 24.0
+        var title = "Card"
+        var spring: DialSpring = .time(duration: 0.3, bounce: 0.2)
+    }
+
+    override func setUp() {
+        super.setUp()
+        DialStore.shared.resetForTesting()
+    }
+
+    func testRecordsWhereThePanelWasCreated() throws {
+        let line = #line + 1
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        let site = try XCTUnwrap(state.sourceSite)
+        XCTAssertEqual(site.file, #filePath)
+        XCTAssertEqual(site.line, line)
+        XCTAssertTrue(site.modelType.hasSuffix("DialKitSourceSaveTests.Model"), site.modelType)
+    }
+
+    func testRelativeSourcePathsDoNotOfferSave() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [], sourceFile: "App/Card.swift")
+        XCTAssertNil(state.sourceSite)
+        XCTAssertNil(DialStore.shared.remoteSnapshot(appName: "Test").panels.first?.sourceSite)
+    }
+
+    func testEditsListOnlyChangedTopLevelValues() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        XCTAssertTrue(state.sourceEdits().isEmpty)
+
+        state.values.radius = 18
+        state.values.spring = .time(duration: 0.5, bounce: 0.1)
+        let edits = state.sourceEdits()
+        XCTAssertEqual(edits.map(\.key), ["radius", "spring"])
+        XCTAssertEqual(edits.first?.old, .number(24))
+        XCTAssertEqual(edits.first?.new, .number(18))
+    }
+
+    func testSavedValuesStopCountingAsChanges() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        state.values.radius = 18
+        state.values.title = "New"
+
+        let edits = state.sourceEdits()
+        state.markSourceSaved(edits.filter { $0.key == "radius" })
+        XCTAssertEqual(state.sourceEdits().map(\.key), ["title"])
+
+        state.markSourceSaved(state.sourceEdits())
+        XCTAssertTrue(state.sourceEdits().isEmpty)
+        XCTAssertFalse(state.hasSourceChanges)
+    }
+
+    func testAnEditDuringASaveStaysUnsaved() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        state.values.radius = 18
+        let sent = state.sourceEdits()
+        state.values.radius = 22
+        state.markSourceSaved(sent)
+        XCTAssertEqual(state.sourceEdits().first?.old, .number(18))
+        XCTAssertEqual(state.sourceEdits().first?.new, .number(22))
+    }
+
+    func testRepeatedConfigureKeepsSavedValues() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        state.values.radius = 18
+        state.markSourceSaved(state.sourceEdits())
+        state.configure(initial: Model(), controls: [])
+        XCTAssertFalse(state.hasSourceChanges)
+    }
+
+    func testSnapshotCarriesSaveDetails() throws {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        var panel = try XCTUnwrap(DialStore.shared.remoteSnapshot(appName: "Test").panels.first)
+        XCTAssertEqual(panel.sourceSite, state.sourceSite)
+        XCTAssertEqual(panel.hasSourceChanges, false)
+        state.values.radius = 10
+        panel = try XCTUnwrap(DialStore.shared.remoteSnapshot(appName: "Test").panels.first)
+        XCTAssertEqual(panel.hasSourceChanges, true)
+        XCTAssertEqual(DialStore.shared.panels.first?.sourceEdits.map(\.key), ["radius"])
+    }
+
+    func testCopyCanBeLimitedToSkippedKeys() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        state.values.radius = 12
+        let text = state.copyInstructionText(keys: ["radius"])
+        XCTAssertTrue(text.contains("\"radius\" : 12"), text)
+        XCTAssertFalse(text.contains("title"), text)
+        XCTAssertTrue(state.copyInstructionText().contains("title"))
+    }
+}

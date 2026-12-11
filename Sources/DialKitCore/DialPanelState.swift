@@ -17,19 +17,63 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     private let persistenceKey: String?
 
     private var baseValues: Model
+    /// The values your code declares, so Save changes writes only what differs.
+    private var sourceDefaults: Model
+    /// The initial value the code passed, to tell a real change apart from a repeat configure.
+    private var codeInitial: Model
+    /// Where this panel was created in your code (`#filePath` and `#line`), recorded
+    /// automatically so the inspector's Save changes knows which file to update.
+    public let sourceFile: String
+    public let sourceLine: Int
     private var isApplyingInternalChange = false
     private let onAction: ((String) -> Void)?
     package let panelBox: AnyDialPanelBox
 
-    public init(
+    // Save changes needs the absolute path of the file that creates the panel. Debug builds
+    // record it with #filePath; release builds use #fileID so no path from the developer's
+    // Mac is compiled into a shipped app.
+    #if DEBUG
+    public convenience init(
         id: UUID = UUID(),
         name: String,
         initial: Model,
         controls: [DialControl<Model>],
         persistKey: String? = nil,
-        onAction: ((String) -> Void)? = nil
+        onAction: ((String) -> Void)? = nil,
+        sourceFile: String = #filePath,
+        sourceLine: Int = #line
+    ) {
+        self.init(id: id, name: name, initial: initial, controls: controls, persistKey: persistKey,
+                  onAction: onAction, sourceSite: (sourceFile, sourceLine))
+    }
+    #else
+    public convenience init(
+        id: UUID = UUID(),
+        name: String,
+        initial: Model,
+        controls: [DialControl<Model>],
+        persistKey: String? = nil,
+        onAction: ((String) -> Void)? = nil,
+        sourceFile: String = #fileID,
+        sourceLine: Int = #line
+    ) {
+        self.init(id: id, name: name, initial: initial, controls: controls, persistKey: persistKey,
+                  onAction: onAction, sourceSite: (sourceFile, sourceLine))
+    }
+    #endif
+
+    private init(
+        id: UUID,
+        name: String,
+        initial: Model,
+        controls: [DialControl<Model>],
+        persistKey: String?,
+        onAction: ((String) -> Void)?,
+        sourceSite: (file: String, line: Int)
     ) {
         self.id = id
+        self.sourceFile = sourceSite.file
+        self.sourceLine = sourceSite.line
         self.persistenceKey = persistKey.map { "dialkit.versions.\($0)" }
         self.name = name
         self.controls = controls
@@ -39,6 +83,8 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         }
         self._values = DialPanelValues(wrappedValue: normalizedInitial)
         self.baseValues = dialCopyModel(normalizedInitial)
+        self.sourceDefaults = dialCopyModel(normalizedInitial)
+        self.codeInitial = dialCopyModel(normalizedInitial)
         self.presets = []
         self.activePresetID = nil
         self.onAction = onAction
@@ -101,6 +147,12 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
 
         self.controls = controls
         self.baseValues = nextBase
+        // Re-running configure with the same code value (e.g. from onAppear) must not forget
+        // values saved since launch; only a different initial value from code replaces them.
+        if initial != nil, normalizedFallback != codeInitial {
+            self.sourceDefaults = dialCopyModel(normalizedFallback)
+            self.codeInitial = dialCopyModel(normalizedFallback)
+        }
         self.presets = nextPresets
         if let name {
             self.name = name
@@ -211,15 +263,58 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     }
 
     public func copyInstructionText() -> String {
+        copyInstructionText(keys: nil)
+    }
+
+    /// The copy text, limited to the given top-level keys when `keys` is set,
+    /// such as the values Save changes couldn't write.
+    package func copyInstructionText(keys: Set<String>?) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
-        guard let data = try? encoder.encode(values),
-              let json = String(data: data, encoding: .utf8) else {
+        let data: Data?
+        if let keys, case let .object(fields)? = DialKitJSONValue(encoding: values) {
+            data = try? encoder.encode(DialKitJSONValue.object(fields.filter { keys.contains($0.key) }))
+        } else {
+            data = try? encoder.encode(values)
+        }
+        guard let data, let json = String(data: data, encoding: .utf8) else {
             return ""
         }
 
         return DialKitCopyInstruction.make(panelName: name, valuesJSON: json)
+    }
+
+    // MARK: - Save changes
+
+    /// Where the panel was declared, for Save changes. Nil unless the file is an
+    /// absolute path, which only debug builds record.
+    package var sourceSite: DialKitSourceSite? {
+        guard sourceFile.hasPrefix("/") else { return nil }
+        return DialKitSourceSite(file: sourceFile, line: sourceLine, modelType: String(reflecting: Model.self))
+    }
+
+    /// Whether any value differs from your code. Cheap enough to check on every
+    /// snapshot; `sourceEdits()` encodes the model and runs only on Save.
+    package var hasSourceChanges: Bool {
+        values != sourceDefaults
+    }
+
+    /// Top-level properties whose current values differ from your code.
+    package func sourceEdits() -> [DialKitSourceEdit] {
+        dialKitSourceEdits(values: values, defaults: sourceDefaults)
+    }
+
+    /// Record what the inspector wrote: the values that were sent, not the current
+    /// ones, which may have moved on while the save was in flight.
+    package func markSourceSaved(_ edits: [DialKitSourceEdit]) {
+        guard !edits.isEmpty,
+              case var .object(fields)? = DialKitJSONValue(encoding: sourceDefaults) else { return }
+        for edit in edits { fields[edit.key] = edit.new }
+        if let merged = DialKitJSONValue.object(fields).decode(as: Model.self) {
+            sourceDefaults = merged
+            objectWillChange.send()
+        }
     }
 
     package var nextPresetName: String {

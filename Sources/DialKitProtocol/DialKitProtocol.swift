@@ -48,6 +48,11 @@ public struct DialKitPanelSnapshot: Codable, Equatable, Identifiable {
     /// Export generated from the current model, preserving its actual Codable keys.
     /// Older agents omit this; inspectors can export the control paths instead.
     public var copyInstructionText: String?
+    /// Where the panel was declared, for Save changes. Older agents and
+    /// release builds omit it; the inspector then offers only Copy.
+    public var sourceSite: DialKitSourceSite?
+    /// Whether any value differs from the code that declares the panel.
+    public var hasSourceChanges: Bool?
 
     public init(
         id: UUID,
@@ -175,11 +180,19 @@ public enum DialKitAgentMessage: Codable, Equatable {
     case versionThumbnail(panelID: UUID, presetID: UUID?, data: Data?)
     case copyInstructionChunk(requestID: UUID, index: Int, data: Data, isLast: Bool)
     case copyInstructionFailed(requestID: UUID, reason: String)
+    case sourceEdits(requestID: UUID, edits: [DialKitSourceEdit])
+    case sourceEditsFailed(requestID: UUID, reason: String)
 }
 
 public enum DialKitInspectorMessage: Codable, Equatable {
     case requestSnapshot
     case requestCopyInstruction(panelID: UUID, requestID: UUID)
+    /// Copy only the given top-level keys, such as the values Save changes couldn't write.
+    case requestKeyedCopyInstruction(panelID: UUID, requestID: UUID, keys: [String])
+    /// Ask for the values that differ from code, to write them into the source.
+    case requestSourceEdits(panelID: UUID, requestID: UUID)
+    /// The inspector wrote these values into the source; they are the code's values now.
+    case markSourceSaved(panelID: UUID, edits: [DialKitSourceEdit])
     case setVersionOverview(panelID: UUID, isPresented: Bool, dark: Bool)
     case requestVersionThumbnails(panelID: UUID)
     case captureVersionThumbnail(panelID: UUID)
@@ -237,7 +250,8 @@ public enum DialKitWireCodec {
                             throw DialKitWireError.invalidSnapshot
                         }
                     case .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
-                         .copyInstructionChunk, .copyInstructionFailed: break
+                         .copyInstructionChunk, .copyInstructionFailed,
+                         .sourceEdits, .sourceEditsFailed: break
                     }
                 }
                 messages.append(message)

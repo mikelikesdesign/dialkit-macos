@@ -21,6 +21,11 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     private var thumbnailProvider: ((UUID?) -> Data?)?
     private var thumbnailHandler: ((Data?, UUID?) -> Void)?
     private var copyTextProvider: (() -> String)?
+    private var keyedCopyTextProvider: ((Set<String>) -> String)?
+    private var sourceSiteProvider: (() -> DialKitSourceSite?)?
+    private var hasSourceChangesProvider: (() -> Bool)?
+    private var sourceEditsProvider: (() -> [DialKitSourceEdit])?
+    private var markSourceSavedHandler: (([DialKitSourceEdit]) -> Void)?
     private var cancellable: AnyCancellable?
 
     package init(id: UUID) {
@@ -38,6 +43,11 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     package var activePresetID: UUID? { activePresetProvider?() }
     package var nextPresetName: String { nextPresetNameProvider?() ?? "V2" }
     package var copyInstructionText: String { copyTextProvider?() ?? "" }
+    package func copyInstructionText(keys: Set<String>) -> String { keyedCopyTextProvider?(keys) ?? "" }
+    package var sourceSite: DialKitSourceSite? { sourceSiteProvider?() }
+    package var hasSourceChanges: Bool { hasSourceChangesProvider?() ?? false }
+    package var sourceEdits: [DialKitSourceEdit] { sourceEditsProvider?() ?? [] }
+    package func markSourceSaved(_ edits: [DialKitSourceEdit]) { markSourceSavedHandler?(edits) }
 
     package func accordionExpanded(for id: String, default defaultValue: Bool) -> Bool {
         if let stored = accordionExpandedStates[id] {
@@ -92,6 +102,11 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
         clearPresetHandler = { [weak state] in state?.clearActivePreset() }
         deletePresetHandler = { [weak state] id in state?.deletePreset(id: id) }
         copyTextProvider = { [weak state] in state?.copyInstructionText() ?? "" }
+        keyedCopyTextProvider = { [weak state] keys in state?.copyInstructionText(keys: keys) ?? "" }
+        sourceSiteProvider = { [weak state] in state?.sourceSite }
+        hasSourceChangesProvider = { [weak state] in state?.hasSourceChanges ?? false }
+        sourceEditsProvider = { [weak state] in state?.sourceEdits() ?? [] }
+        markSourceSavedHandler = { [weak state] edits in state?.markSourceSaved(edits) }
         cancellable = state.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

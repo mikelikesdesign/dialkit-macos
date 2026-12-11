@@ -67,7 +67,9 @@ final class DialKitInspectorService: ObservableObject {
     private var copyRequest: CopyRequest?
     private var copyTimeout: Task<Void, Never>?
 
-    func requestCopyInstruction(for panel: DialKitPanelSnapshot) async throws -> String {
+    /// The copy text for `panel`, limited to `keys` when given (the values Save changes
+    /// couldn't write). An app that can't limit the copy returns the full text.
+    func requestCopyInstruction(for panel: DialKitPanelSnapshot, keys: Set<String>? = nil) async throws -> String {
         guard panel.supportsCopyInstructionRequests == true else { return copyInstructionText(for: panel) }
         guard connection != nil else { throw DialKitCopyTransferError.unavailable }
         let id = UUID()
@@ -81,7 +83,11 @@ final class DialKitInspectorService: ObservableObject {
                     guard self?.copyRequest?.id == id else { return }
                     self?.finishCopy(.failure(DialKitCopyTransferError.timedOut))
                 }
-                send(.requestCopyInstruction(panelID: panel.id, requestID: id))
+                if let keys, panel.sourceSite != nil {
+                    send(.requestKeyedCopyInstruction(panelID: panel.id, requestID: id, keys: keys.sorted()))
+                } else {
+                    send(.requestCopyInstruction(panelID: panel.id, requestID: id))
+                }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -89,6 +95,56 @@ final class DialKitInspectorService: ObservableObject {
                 self?.finishCopy(.failure(CancellationError()))
             }
         }
+    }
+
+    private struct SourceEditsRequest {
+        let id: UUID
+        let continuation: CheckedContinuation<[DialKitSourceEdit], Error>
+    }
+    private var sourceEditsRequest: SourceEditsRequest?
+    private var sourceEditsTimeout: Task<Void, Never>?
+
+    /// The values of `panelID` that differ from its code, for Save changes.
+    func requestSourceEdits(panelID: UUID) async throws -> [DialKitSourceEdit] {
+        guard connection != nil else { throw DialKitSourceEditsError.unavailable }
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                finishSourceEdits(.failure(CancellationError()))
+                sourceEditsRequest = SourceEditsRequest(id: id, continuation: continuation)
+                sourceEditsTimeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: self?.copyResponseTimeout ?? .seconds(10)) } catch { return }
+                    guard self?.sourceEditsRequest?.id == id else { return }
+                    self?.finishSourceEdits(.failure(DialKitSourceEditsError.timedOut))
+                }
+                send(.requestSourceEdits(panelID: panelID, requestID: id))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard self?.sourceEditsRequest?.id == id else { return }
+                self?.finishSourceEdits(.failure(CancellationError()))
+            }
+        }
+    }
+
+    /// Tell the app these values are in its code now, so Save changes turns off until the next edit.
+    func markSourceSaved(panelID: UUID, edits: [DialKitSourceEdit]) {
+        guard !edits.isEmpty else { return }
+        send(.markSourceSaved(panelID: panelID, edits: edits))
+    }
+
+    /// Show a note in the footer, such as what Save changes wrote.
+    func note(_ text: String) {
+        lastLog = text
+    }
+
+    private func finishSourceEdits(_ result: Result<[DialKitSourceEdit], Error>) {
+        let pending = sourceEditsRequest
+        sourceEditsRequest = nil
+        sourceEditsTimeout?.cancel()
+        sourceEditsTimeout = nil
+        pending?.continuation.resume(with: result)
     }
 
     private func finishCopy(_ result: Result<String, Error>) {
@@ -115,6 +171,8 @@ final class DialKitInspectorService: ObservableObject {
     deinit {
         copyTimeout?.cancel()
         copyRequest?.continuation.resume(throwing: DialKitCopyTransferError.unavailable)
+        sourceEditsTimeout?.cancel()
+        sourceEditsRequest?.continuation.resume(throwing: DialKitSourceEditsError.unavailable)
         handshakeTimeout?.cancel()
         healthCheck?.cancel()
         listener?.cancel()
@@ -250,6 +308,7 @@ final class DialKitInspectorService: ObservableObject {
 
     private func adopt(_ newConnection: NWConnection, initial: DialKitSessionSnapshot? = nil, buffer: Data = Data()) {
         finishCopy(.failure(DialKitCopyTransferError.unavailable))
+        finishSourceEdits(.failure(DialKitSourceEditsError.unavailable))
         connection?.cancel()
         connection = newConnection
         latestEdits.removeAll()
@@ -388,6 +447,7 @@ final class DialKitInspectorService: ObservableObject {
 
     private func dropCurrentConnection() {
         finishCopy(.failure(DialKitCopyTransferError.unavailable))
+        finishSourceEdits(.failure(DialKitSourceEditsError.unavailable))
         healthCheck?.cancel()
         healthCheck = nil
         lastSnapshotAt = nil
@@ -504,6 +564,12 @@ final class DialKitInspectorService: ObservableObject {
         case let .copyInstructionFailed(requestID, reason):
             guard copyRequest?.id == requestID else { return }
             finishCopy(.failure(DialKitCopyTransferError.rejected(reason)))
+        case let .sourceEdits(requestID, edits):
+            guard sourceEditsRequest?.id == requestID else { return }
+            finishSourceEdits(.success(edits))
+        case let .sourceEditsFailed(requestID, reason):
+            guard sourceEditsRequest?.id == requestID else { return }
+            finishSourceEdits(.failure(DialKitSourceEditsError.rejected(reason)))
         }
     }
 

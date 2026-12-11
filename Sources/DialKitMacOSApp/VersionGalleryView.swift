@@ -15,9 +15,6 @@ struct VersionGalleryView: View {
     @Environment(\.colorScheme) private var colorScheme
     let panel: DialKitPanelSnapshot
     @AppStorage("dialkit.inspector.versionsMenu") private var usesMenu = false
-    @State private var copied = false
-    @State private var copying = false
-    @State private var copyError: String?
     @State private var saving = false
     @State private var countBeforeSave = 0
     @State private var width: CGFloat = 320
@@ -49,40 +46,7 @@ struct VersionGalleryView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Button {
-                copying = true
-            } label: {
-                Label {
-                    Text(copying ? "Copying…" : copied ? "Copied" : "Copy parameters")
-                } icon: {
-                    CopyParametersIcon(copied: copied)
-                }
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(VersionActionStyle(inverted: true))
-            .help("Copy current values and instructions for applying them as Swift defaults")
-            .disabled(overview || copying)
-            .task(id: copying) {
-                guard copying else { return }
-                defer { copying = false }
-                do {
-                    let text = try await service.requestCopyInstruction(for: panel)
-                    try Task.checkCancellation()
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    copied = true
-                } catch is CancellationError {
-                } catch { copyError = error.localizedDescription }
-            }
-            .alert("Could not copy parameters", isPresented: Binding(get: { copyError != nil }, set: { if !$0 { copyError = nil } })) {
-                Button("OK", role: .cancel) { copyError = nil }
-            } message: { Text(copyError ?? "") }
-            .task(id: copied) {
-                guard copied else { return }
-                try? await Task.sleep(for: .seconds(1.4))
-                if !Task.isCancelled { copied = false }
-            }
+            SaveChangesButtons(panel: panel, disabled: overview)
 
             Rectangle().fill(.primary.opacity(0.10)).frame(height: 1).padding(.vertical, 2)
 
@@ -208,7 +172,7 @@ struct VersionGalleryView: View {
     }
 }
 
-private struct VersionActionStyle: ButtonStyle {
+struct VersionActionStyle: ButtonStyle {
     var primary = false
     var selected = false
     var inverted = false

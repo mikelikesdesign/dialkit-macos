@@ -38,6 +38,12 @@ let package = Package(
             targets: ["DialkitmacOSCLI"]
         )
     ],
+    dependencies: [
+        // Only the inspector app's Save changes uses SwiftSyntax. Apps that depend on
+        // DialkitmacOS or DialkitmacOSAgent never fetch or build it (SwiftPM resolves
+        // dependencies per product).
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"700.0.0")
+    ],
     targets: [
         .target(name: "DialkitmacOSVersionUI", path: "Sources/DialKitVersionUI"),
         .executableTarget(name: "DialKitDemo", dependencies: ["DialkitmacOS", "DialkitmacOSAgent"], path: "Examples/DialKitDemo/DialKitDemo"),
@@ -65,9 +71,18 @@ let package = Package(
             dependencies: ["DialkitmacOSCore", "DialkitmacOSProtocol", "DialkitmacOSVersionUI"],
             path: "Sources/DialKitAgent"
         ),
+        .target(
+            name: "DialkitmacOSSourceSave",
+            dependencies: [
+                "DialkitmacOSProtocol",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax")
+            ],
+            path: "Sources/DialKitSourceSave"
+        ),
         .executableTarget(
             name: "DialkitmacOSApp",
-            dependencies: ["DialkitmacOSProtocol", "DialkitmacOSVersionUI"],
+            dependencies: ["DialkitmacOSProtocol", "DialkitmacOSVersionUI", "DialkitmacOSSourceSave"],
             path: "Sources/DialKitMacOSApp",
             resources: [.copy("Resources/AppIcon.icns")]
         ),
@@ -99,6 +114,11 @@ let package = Package(
             name: "DialkitmacOSAgentTests",
             dependencies: ["DialkitmacOSAgent", "DialkitmacOSCore", "DialkitmacOSProtocol"],
             path: "Tests/DialKitAgentTests"
+        ),
+        .testTarget(
+            name: "DialkitmacOSSourceSaveTests",
+            dependencies: ["DialkitmacOSSourceSave", "DialkitmacOSProtocol"],
+            path: "Tests/DialKitSourceSaveTests"
         ),
         .testTarget(
             name: "DialkitmacOSCLITests",
