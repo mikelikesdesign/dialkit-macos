@@ -35,6 +35,28 @@ struct DialKitMacOSApp: App {
 
 #if canImport(AppKit)
 private final class DialKitAppDelegate: NSObject, NSApplicationDelegate {
+    /// The Dialkit icon. A packaged app has it in Contents/Resources; `swift run` reads it
+    /// from the SwiftPM resource bundle.
+    private static let appIcon: NSImage? = {
+        let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+            ?? Bundle.module.url(forResource: "AppIcon", withExtension: "icns")
+        return url.flatMap(NSImage.init(contentsOf:))
+    }()
+
+    /// Show the Dialkit icon in the Dock, never the generic "exec" icon of a bare executable.
+    /// The Dock tile of an unbundled process is created when it becomes a regular app, so
+    /// the icon is applied after that, and again once launching settles.
+    private func applyAppIcon() {
+        guard let icon = Self.appIcon else { return }
+        NSApp.applicationIconImage = icon
+        NSApp.dockTile.display()
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        applyAppIcon()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Copies in Downloads and the build folder share a bundle identifier.
         // Reuse the oldest inspector instead of opening a second dead window.
@@ -48,14 +70,12 @@ private final class DialKitAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        if let iconURL = Bundle.module.url(forResource: "AppIcon", withExtension: "icns"),
-           let icon = NSImage(contentsOf: iconURL) {
-            NSApp.applicationIconImage = icon
-        }
         NSApp.setActivationPolicy(.regular)
+        applyAppIcon()
         NSApp.activate(ignoringOtherApps: true)
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            self?.applyAppIcon()
             NSApp.windows.first?.makeKeyAndOrderFront(nil)
         }
     }
