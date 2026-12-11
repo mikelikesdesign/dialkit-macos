@@ -10,7 +10,7 @@ import DialkitmacOSSourceSave
 ///
 /// Save changes writes the values that differ from your code straight into the Swift file
 /// that declares the panel. The inspector runs on the Mac that holds that file, so it writes
-/// it itself, but only inside a folder you allowed once.
+/// it itself, only inside that file's project folder.
 struct SaveChangesButtons: View {
     @EnvironmentObject private var service: DialKitInspectorService
     let panel: DialKitPanelSnapshot
@@ -106,9 +106,6 @@ struct SaveChangesButtons: View {
         .accessibilityLabel("Save changes")
         .accessibilityValue(saveLabel == "Save changes" ? "" : saveLabel)
         .help(saveHint)
-        .contextMenu {
-            Button("Choose Save Folder Again") { SourceSaveFolders.forgetAll() }
-        }
         .onChange(of: hasChanges) { _, changed in
             // A new edit ends any result on show. A save itself clears the changes;
             // that must not end the Saved face it just put up.
@@ -151,22 +148,12 @@ struct SaveChangesButtons: View {
 
     private func performSave() {
         guard save != .saving, hasChanges, let site = panel.sourceSite else { return }
-        let fileName = URL(fileURLWithPath: site.file).lastPathComponent
-        let root: URL
-        if let allowed = SourceSaveFolders.allowedRoot(for: site.file) {
-            root = allowed
-        } else {
-            switch SourceSaveFolders.ask(for: site.file, panelName: panel.name) {
-            case let .allowed(folder):
-                root = folder
-            case .cancelled:
-                return
-            case let .doesNotContainFile(folder):
-                showSave(.failed(detail: "\(folder.lastPathComponent) doesn't contain \(fileName). Choose the folder that holds your project."),
-                         for: Self.feedbackLong)
-                service.note("Save changes: \(folder.path) doesn't contain \(site.file)")
-                return
-            }
+        guard let root = SourceSaveFolders.projectRoot(for: site.file) else {
+            let detail = "Couldn't find the project that holds \(URL(fileURLWithPath: site.file).lastPathComponent) (no .xcodeproj, Package.swift or git folder above it)."
+            showSave(.failed(detail: detail), for: Self.feedbackLong)
+            service.note("Save changes: \(detail)")
+            offerCopy(keys: nil, count: 0)
+            return
         }
 
         resetTask?.cancel()

@@ -451,18 +451,18 @@ For Combine input, use `publisher.assign(to: &dial.$values)` and deliver UI upda
 
 When the connected app was built in Debug, the panel shows a wide **Save changes** button next to an icon-only **Copy parameters** button. Save changes is dimmed when every value already matches your code. Press it and it reads **Saving…**, then **Saved**. The footer says what was written, such as `Saved 2 values to Sources/CardView.swift`.
 
-The first time you save from a project, an Open panel asks which folder the inspector may write to, starting at the folder that holds your `.xcodeproj` or git checkout. Choose **Allow**. After that, saves from that folder go straight through. To choose again, Control-click **Save changes** and pick **Choose Save Folder Again**.
+There's nothing to set up and no prompt. The inspector finds the project that holds the panel's file (the nearest git checkout, or else the folder with your `.xcodeproj`, `.xcworkspace` or `Package.swift`) and only writes inside it.
 
 ### What gets written
 
 `DialPanelState` records the file and line that create it (`#filePath` in Debug builds; Release builds record only `#fileID`, so they never show Save changes). For each value that differs from your code, the inspector looks, in order, at:
 
 1. a labeled argument in the panel's `initial:` value, such as `initial: CardModel(cornerRadius: 24)`;
-2. the property's default in the model's declaration, such as `var cornerRadius = 24.0`, in any Swift file under the allowed folder.
+2. the property's default in the model's declaration, such as `var cornerRadius = 24.0`, in any Swift file in the project.
 
 It replaces number, Bool and string literals, and `DialSpring` and `DialTransition` values, and leaves the rest of the file untouched. Nested model structs work the same way. Anything else, such as a value computed in code or a property without a default, is skipped: the button reads **Saved 3 of 4** (or **Couldn't save**), the footer lists what was skipped and why, and for the next 10 seconds the filled Copy button copies just the values that weren't written.
 
-The inspector only edits `.swift` files inside the allowed folder, skips build output and dependency folders (`.build`, `DerivedData`, `SourcePackages`, `Pods` and similar), only changes the model type of a real `DialPanelState` call, and leaves a file alone if it changed on disk while saving. Both the app and the inspector need this version of the package; with an older agent the inspector shows only Copy parameters.
+The inspector only edits `.swift` files inside that project folder, skips build output and dependency folders (`.build`, `DerivedData`, `SourcePackages`, `Pods` and similar), only changes the model type of a real `DialPanelState` call, and leaves a file alone if it changed on disk while saving. Both the app and the inspector need this version of the package; with an older agent the inspector shows only Copy parameters.
 
 ## Debug and release builds
 
