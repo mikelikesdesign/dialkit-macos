@@ -140,7 +140,11 @@ struct SaveChangesButtons: View {
 
     private var saveHint: String {
         switch save {
-        case .idle: return hasChanges ? "Write the changed values into your Swift code" : "Every value matches your code"
+        case .idle:
+            guard hasChanges else { return "Every value matches your code" }
+            // Say which file will change, so a save never touches code you didn't expect.
+            let file = panel.sourceSite.map { URL(fileURLWithPath: $0.file).lastPathComponent } ?? "your code"
+            return "Write the changed values into \(file) and its model"
         case .saving: return "Saving…"
         case let .saved(detail), let .partial(_, _, detail), let .failed(detail): return detail
         }
