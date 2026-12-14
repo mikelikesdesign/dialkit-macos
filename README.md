@@ -8,7 +8,7 @@ The fastest way to get started is to hand this prompt to Claude Code, Codex, Cur
 
 ```text
 Connect Dialkit macOS (https://github.com/mikelikesdesign/dialkit-macos) to my Xcode project
-so I can tune [describe the screen and values you want to tweak live] live.
+so I can tune [the screen and values you want to tweak] live.
 
 Follow the repository README:
 1. Add the package and link the DialkitmacOS and DialkitmacOSAgent products to my app target.
