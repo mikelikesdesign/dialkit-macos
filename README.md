@@ -4,11 +4,11 @@ Tune your iOS or Mac interface live from a panel on your Mac. Sliders, colors, t
 
 ## Try it with your coding agent
 
-The fastest way to get started is to hand this prompt to Claude Code, Codex, Cursor, or another coding agent opened in your app's project. Edit the bracketed part to name what you want to tweak:
+The fastest way to get started is to hand this prompt to Claude Code, Codex, Cursor, or another coding agent opened in your app's project. Replace the placeholder with what you want to tweak:
 
 ```text
 Connect Dialkit macOS (https://github.com/mikelikesdesign/dialkit-macos) to my Xcode project
-so I can tune [the home screen card's corner radius, colors, spacing, and spring animation] live.
+so I can tune [describe the screen and values you want to tweak live] live.
 
 Follow the repository README:
 1. Add the package and link the DialkitmacOS and DialkitmacOSAgent products to my app target.
