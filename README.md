@@ -2,6 +2,8 @@
 
 Tune your iOS or Mac interface live from the Dialkit panel on your Mac. Sliders, colors, text, and springs update your app in the iOS Simulator or an Xcode Preview as you drag them. When you're happy, one click writes the new values back into your Swift code.
 
+![The Dialkit panel alongside an iOS app in Xcode Preview](media/dialkit-macos.png)
+
 ## Try it with your coding agent
 
 The fastest way to get started is to hand this prompt to Claude Code, Codex, Cursor, or another coding agent opened in your app's project. Replace the placeholder with what you want to tweak:
@@ -19,8 +21,6 @@ Follow the repository README:
 ```
 
 Then run the Dialkit panel (see [Run the Dialkit panel](#4-run-the-dialkit-panel)) and launch your app or resume the preview.
-
-![The Dialkit panel alongside an iOS app in Xcode Preview](media/dialkit-macos.png)
 
 ## Credit
 
