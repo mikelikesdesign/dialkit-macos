@@ -6,7 +6,7 @@ Tune your iOS or Mac interface live from the Dialkit panel on your Mac. Sliders,
 
 ## Try it with your coding agent
 
-The fastest way to get started is to hand this prompt to Claude Code, Codex, Cursor, or another coding agent opened in your app's project. Replace the placeholder with what you want to tweak:
+The fastest way to get started is to hand this prompt to a coding agent opened in your app's project. Replace the placeholder with what you want to tweak:
 
 ```text
 Connect Dialkit macOS (https://github.com/mikelikesdesign/dialkit-macos) to my Xcode project
@@ -311,22 +311,9 @@ Present this controller through your existing scene or navigation setup. AppKit 
 
 ## Save changes
 
-**Save changes** writes the values you tuned straight into your Swift code, so you don't need to paste a prompt into an AI agent. Your next build starts with the new values. It works like Save changes in [dialkit-ios](https://github.com/mikelikesdesign/dialkit-ios) and DialKit web, but needs no helper: the Dialkit panel already runs on the Mac that holds your code, so it edits the file itself.
+**Save changes** writes the values you tuned straight into your Swift code, so your next build starts with them. There's nothing to set up: the Dialkit panel runs on the same Mac as your code, finds the project that holds your control group, and updates the matching defaults in place.
 
-When the connected app was built in Debug, the Dialkit panel shows a wide **Save changes** button next to an icon-only **Copy parameters** button. Save changes is dimmed when every value already matches your code. Press it and it reads **Saving…**, then **Saved**. The footer says what was written, such as `Saved 2 values to Sources/CardView.swift`.
-
-There's nothing to set up and no prompt. The Dialkit panel finds the project that holds the control group's file (the nearest git checkout, or else the folder with your `.xcodeproj`, `.xcworkspace` or `Package.swift`) and only writes inside it.
-
-### What gets written
-
-`DialPanelState` records the file and line that create it (`#filePath` in Debug builds; Release builds record only `#fileID`, so they never show Save changes). For each value that differs from your code, the Dialkit panel looks, in order, at:
-
-1. a labeled argument in the control group's `initial:` value, such as `initial: CardModel(cornerRadius: 24)`;
-2. the property's default in the model's declaration, such as `var cornerRadius = 24.0`, in any Swift file in the project.
-
-It replaces number, Bool and string literals, and `DialSpring` and `DialTransition` values, and leaves the rest of the file untouched. Nested model structs work the same way. Anything else, such as a value computed in code or a property without a default, is skipped: the button reads **Saved 3 of 4** (or **Couldn't save**), the footer lists what was skipped and why, and for the next 10 seconds the filled Copy button copies just the values that weren't written.
-
-The Dialkit panel only edits `.swift` files inside that project folder, skips build output and dependency folders (`.build`, `DerivedData`, `SourcePackages`, `Pods` and similar), only changes the model type of a real `DialPanelState` call, and leaves a file alone if it changed on disk while saving. Both the app and the Dialkit panel need this version of the package; with an older agent the Dialkit panel shows only Copy parameters.
+Press it when the connected app is a Debug build. The button shows **Saving…**, then **Saved**, and the footer says which file changed. Saving only touches `.swift` files inside your project and leaves the rest of each file as it was. If a value can't be written, for example because it's computed in code, the footer says so and **Copy parameters** copies just those values for your coding agent.
 
 ## Controls
 
@@ -468,7 +455,7 @@ let dial = DialPanelState(
 
 Persistence uses the connected app’s local preferences. Omit `persistKey` for in-memory versions. Reuse a key only for the same model schema; incompatible stored data falls back to the initial model. To write tuned values back into your code, use [Save changes](#save-changes).
 
-The **Copy parameters** button copies the current version’s model values as JSON, followed by an instruction to apply them as Swift source defaults. Paste this into your coding assistant to update the model or initial value passed to `DialPanelState`. Copying does not modify source files. The button briefly shows **Copied**, and is disabled while the overview is open. The Dialkit panel requests the full model only when Copy is clicked, using bounded chunks with a 16 MiB total limit. Failed transfers leave the clipboard unchanged and show an error; large exports do not prevent the Dialkit panel from connecting.
+The **Copy parameters** button copies the current version’s model values as JSON, followed by an instruction to apply them as Swift source defaults. Paste this into your coding agent to update the model or initial value passed to `DialPanelState`. Copying does not modify source files. The button briefly shows **Copied**, and is disabled while the overview is open. The Dialkit panel requests the full model only when Copy is clicked, using bounded chunks with a 16 MiB total limit. Failed transfers leave the clipboard unchanged and show an error; large exports do not prevent the Dialkit panel from connecting.
 
 App code can manage versions with `savePreset(named:)`, `loadPreset(id:)`, `clearActivePreset()`, `deletePreset(id:)`, and `renameVersion(id:name:)` (pass `nil` to rename the base). `dial.copyInstructionText()` produces the same export as the Dialkit panel and the in-app drawer. Older agents that do not send the model export fall back to JSON keyed by control paths; actions and display-only metadata are omitted.
 
