@@ -6,6 +6,24 @@ import DialkitmacOSProtocol
 
 final class WebInspectorTests: XCTestCase {
     @MainActor
+    func testInspectorPickerExcludesTimelinesWhenControlsAreAvailable() {
+        let motion = DialTimelineState(name: "Motion", clips: [
+            "Spin": DialClip(at: 0, duration: 1)
+        ], duration: 1, autoplay: false)
+        let timeline = motion.panel.panelBox.remoteSnapshot
+        func panel(_ name: String) -> DialKitPanelSnapshot {
+            .init(id: UUID(), name: name, controls: [], presets: [], activePresetID: nil, nextPresetName: "V2")
+        }
+        func titles(_ panels: [DialKitPanelSnapshot]) -> [String] {
+            DialKitSessionSnapshot(appName: "App", panels: panels).inspectorPanels.map(\.name)
+        }
+        let demo = panel("Demo")
+        XCTAssertEqual(titles([timeline, demo]), ["Demo"])
+        XCTAssertEqual(titles([demo, timeline, panel("Card")]), ["Demo", "Card"])
+        XCTAssertEqual(titles([timeline]), [timeline.name])
+    }
+
+    @MainActor
     func testInspectorAndTimelinesFitMinimumWindowWidths() async throws {
         let service = DialKitInspectorService(port: nil)
         let timeline = DialTimelineState(name: "Poster motion", clips: [
@@ -26,7 +44,8 @@ final class WebInspectorTests: XCTestCase {
             .init(path: "offset", label: "Offset", kind: .pad(axis, axis, initial: .zero, value: CGPoint(x: 25, y: 60)))
         ], presets: [], activePresetID: nil, nextPresetName: "V2")
         panel.lockedPaths = []
-        panel.isOpen = true
+        // A saved collapsed state must still render the full inspector.
+        panel.isOpen = false
         panel.pathCanvases = ["trail": .edit]
         panel.supportsVersionGallery = true
         panel.playbackSpeed = 1

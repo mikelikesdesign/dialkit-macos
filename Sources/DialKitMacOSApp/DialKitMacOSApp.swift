@@ -120,20 +120,28 @@ private struct AppearanceRow: View {
     }
 }
 
+extension DialKitSessionSnapshot {
+    var inspectorPanels: [DialKitPanelSnapshot] {
+        // Timelines have their own window. Keep timeline-only sessions usable here too.
+        let controls = panels.filter { $0.timeline == nil }
+        return controls.isEmpty ? panels : controls
+    }
+}
+
 struct InspectorView: View {
     @EnvironmentObject private var service: DialKitInspectorService
     @Binding var appearance: InspectorAppearance
     @State private var selectedPanelID: UUID?
 
     var body: some View {
+        let panels = service.snapshot?.inspectorPanels ?? []
         ZStack {
             Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
 
-            if let snapshot = service.snapshot,
-               let panel = selectedPanel(in: snapshot) {
+            if let panel = panels.first(where: { $0.id == selectedPanelID }) ?? panels.first {
                 ScrollView(showsIndicators: false) {
                     StandalonePanelInspectorView(
-                        snapshot: snapshot,
+                        panels: panels,
                         panel: panel,
                         selectedPanelID: $selectedPanelID,
                         appearance: $appearance
@@ -151,7 +159,7 @@ struct InspectorView: View {
                 .background(Color(nsColor: .windowBackgroundColor))
         }
         .focusEffectDisabled()
-        .onChange(of: service.snapshot?.panels.map(\.id) ?? []) { _, panelIDs in
+        .onChange(of: panels.map(\.id)) { _, panelIDs in
             guard !panelIDs.isEmpty else {
                 selectedPanelID = nil
                 return
@@ -226,22 +234,13 @@ struct InspectorView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
     }
-
-    private func selectedPanel(in snapshot: DialKitSessionSnapshot) -> DialKitPanelSnapshot? {
-        if let selectedPanelID,
-           let selected = snapshot.panels.first(where: { $0.id == selectedPanelID }) {
-            return selected
-        }
-
-        return snapshot.panels.first
-    }
 }
 
 private struct StandalonePanelInspectorView: View {
     @StateObject private var highlight = ShortcutHighlight()
     @EnvironmentObject private var service: DialKitInspectorService
     @Environment(\.openWindow) private var openWindow
-    let snapshot: DialKitSessionSnapshot
+    let panels: [DialKitPanelSnapshot]
     let panel: DialKitPanelSnapshot
     @Binding var selectedPanelID: UUID?
     @Binding var appearance: InspectorAppearance
@@ -249,14 +248,8 @@ private struct StandalonePanelInspectorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                if let open = panel.isOpen {
-                    Button { service.command(.setOpen(!open), panelID: panel.id) } label: {
-                        Image(systemName: open ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 11, weight: .semibold)).frame(width: 18, height: 32)
-                    }.buttonStyle(.plain).help(open ? "Collapse panel" : "Expand panel")
-                }
                 panelHeader
-                if snapshot.panels.contains(where: { $0.timeline != nil }) {
+                if service.snapshot?.panels.contains(where: { $0.timeline != nil }) == true {
                     Button { openWindow(id: "timelines") } label: {
                         Image(systemName: "timeline.selection").frame(width: 24, height: 32)
                     }.buttonStyle(.plain).help("Open timelines in a separate window")
@@ -269,14 +262,12 @@ private struct StandalonePanelInspectorView: View {
             .frame(height: DialMetrics.titleHeight)
             .padding(.horizontal, 2)
 
-            if panel.isOpen != false {
-                PanelControlsView(panel: panel)
-                    .environmentObject(highlight)
-                    .id(panel.id)
-            }
+            PanelControlsView(panel: panel)
+                .environmentObject(highlight)
+                .id(panel.id)
 
             AppearanceRow(appearance: $appearance)
-                .padding(.top, panel.isOpen == false ? 0 : DialMetrics.folderGap)
+                .padding(.top, DialMetrics.folderGap)
         }
         .padding(.horizontal, DialMetrics.panelInset)
         .padding(.bottom, DialMetrics.panelInset)
@@ -290,9 +281,9 @@ private struct StandalonePanelInspectorView: View {
 
     @ViewBuilder
     private var panelHeader: some View {
-        if snapshot.panels.count > 1 {
+        if panels.count > 1 {
             Menu {
-                ForEach(snapshot.panels) { candidate in
+                ForEach(panels) { candidate in
                     Button(candidate.name) {
                         selectedPanelID = candidate.id
                     }

@@ -455,9 +455,9 @@ For a panel using `ControlsModel`, apply `.animation(cardAnimation(dial.values.s
 
 ## Multiple control groups
 
-Every `DialPanelState` registers itself while it is alive, so you can have as many panels as you like. Keep them in `@StateObject` for SwiftUI views, or in a longer-lived object for app-wide values. When more than one panel is active, the inspector shows a picker at the top.
+Every `DialPanelState` registers itself while it is alive, so you can have as many panels as you like. Keep them in `@StateObject` for SwiftUI views, or in a longer-lived object for app-wide values.
 
-Click the disclosure arrow in a panel header to collapse it. Pass `defaultCollapsed: true` to start closed. Use `dial.isOpen` and `dial.setOpen(true)` to read or change that state. With only a panel ID, use `DialStore.shared.getPanelOpen(id)`, `setPanelOpen(id, true)`, or `togglePanelOpen(id)`.
+The macOS inspector always shows the top-level controls. You can collapse individual groups. A single control panel shows its name as a plain title. With multiple control panels, the title becomes a picker. Use the timeline icon to open timelines in a separate window.
 
 Struct models are recommended. Models containing reference objects are copied through `Codable`, which must preserve their tuning state. For class models, use the controls or assign `values` to publish changes.
 
