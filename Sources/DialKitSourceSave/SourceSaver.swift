@@ -276,6 +276,22 @@ public final class SourceSaver {
         return withoutGenerics.split(separator: ".").last.map(String.init) ?? withoutGenerics
     }
 
+    // Child constructors name their scopes directly, unlike the module-prefixed
+    // runtime type of the root. Dots in generic arguments are not scopes.
+    static func childType(_ type: String) -> (name: String, qualifier: [String]?)? {
+        var depth = 0
+        var path = ""
+        for character in type {
+            if character == "<" { depth += 1 }
+            else if character == ">" { depth -= 1 }
+            else if depth == 0 { path.append(character) }
+            if depth < 0 { return nil }
+        }
+        let parts = path.split(separator: ".").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard depth == 0, let name = parts.last else { return nil }
+        return (name, parts.count > 1 ? Array(parts.dropLast()) : nil)
+    }
+
     /// The model type a panel call names, from `DialPanelState<Model>(...)` or `initial: Model(...)`.
     static func modelTypeName(of call: FunctionCallExprSyntax, initial: ExprSyntax?) -> String? {
         let called = call.calledExpression.trimmedDescription
@@ -412,7 +428,7 @@ private final class Session {
                 return [SourceSaveResult(key: key, path: path, saved: false,
                                    reason: "`\(typeName).\(property)` has no default value to update")]
             }
-            let typeHint = binding.typeAnnotation.map { SourceSaver.simpleTypeName($0.type.trimmedDescription) }
+            let typeHint = binding.typeAnnotation?.type.trimmedDescription
             return write(new, old: old, into: value, in: file, typeHint: typeHint, key: key, path: path)
         }
     }
@@ -426,10 +442,18 @@ private final class Session {
             skip("the value in source differs from the running app. Rebuild before saving")
         }
         func replace(with text: String) -> [SourceSaveResult] {
-            let start = expression.positionAfterSkippingLeadingTrivia.utf8Offset
+            var start = expression.positionAfterSkippingLeadingTrivia.utf8Offset
             let end = expression.endPositionBeforeTrailingTrivia.utf8Offset
             if expression.trimmedDescription != text {
-                replacements[file.url, default: []].append(Replacement(start: start, end: end, text: text))
+                var replacement = text
+                // In a compact declaration like "var x=1", "=-" would lex as
+                // one operator. Swift requires matching whitespace around "=".
+                if text.hasPrefix("-"), let token = expression.previousToken(viewMode: .sourceAccurate),
+                   token.tokenKind == .equal, token.endPositionBeforeTrailingTrivia.utf8Offset == start {
+                    start = token.positionAfterSkippingLeadingTrivia.utf8Offset
+                    replacement = " = " + text
+                }
+                replacements[file.url, default: []].append(Replacement(start: start, end: end, text: replacement))
             }
             var result = SourceSaveResult(key: key, path: path, saved: true)
             result.file = file.url
@@ -495,8 +519,9 @@ private final class Session {
             if called.hasPrefix(".") || called == "Self" {
                 typeName = typeHint
             } else {
-                typeName = SourceSaver.simpleTypeName(called.hasSuffix(".init") ? String(called.dropLast(5)) : called)
+                typeName = called.hasSuffix(".init") ? String(called.dropLast(5)) : called
             }
+            let childType = typeName.flatMap(SourceSaver.childType)
             var results: [SourceSaveResult] = []
             for field in changed {
                 let fieldPath = path + "." + field
@@ -505,9 +530,10 @@ private final class Session {
                 if let argument = call.arguments.first(where: { $0.label?.text == field }) {
                     results += write(fieldNew, old: fieldOld, into: argument.expression, in: file,
                                      typeHint: nil, key: key, path: fieldPath).map { $0.under([field]) }
-                } else if let typeName {
-                    results += writeDefault(fieldNew, old: fieldOld, property: field, ofType: typeName,
-                                            preferring: file, key: key, path: fieldPath).map { $0.under([field]) }
+                } else if let childType {
+                    results += writeDefault(fieldNew, old: fieldOld, property: field, ofType: childType.name,
+                                            preferring: file, key: key, path: fieldPath,
+                                            qualifier: childType.qualifier).map { $0.under([field]) }
                 } else {
                     results.append(SourceSaveResult(key: key, path: fieldPath, saved: false,
                                               reason: "couldn't tell which type its value creates"))

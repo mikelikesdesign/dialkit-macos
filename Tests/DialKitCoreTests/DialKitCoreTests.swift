@@ -54,6 +54,49 @@ final class DialKitCoreTests: XCTestCase {
         XCTAssertEqual(Int(dialDoubleValue: -4.6), -5)
     }
 
+    func testInspectorRoundTripsExactIntegerStepsAndSeedBounds() throws {
+        struct Model: Codable, Equatable { var value = 9_007_199_254_740_992; var seed = Int.max }
+        let panel = DialPanelState(name: "Integers", initial: Model(), controls: [
+            .stepper("value", keyPath: \.value, range: Int.min...Int.max),
+            .seed("seed", keyPath: \.seed, range: (Int.max - 1)...Int.max)
+        ])
+        let snapshot = DialStore.shared.remoteSnapshot(appName: "App")
+        let data = try JSONEncoder().encode(snapshot)
+        let controls = try JSONDecoder().decode(DialKitSessionSnapshot.self, from: data).panels[0].controls
+        guard case let .integer(axis, _, current) = controls[0].kind,
+              case let .integer(seedAxis, _, seed) = controls[1].kind else { return XCTFail("Missing integers") }
+        func send(_ path: String, _ value: Int) throws {
+            let bytes = try JSONEncoder().encode(DialKitControlValue.integerEdit(value))
+            let update = try JSONDecoder().decode(DialKitControlValue.self, from: bytes)
+            XCTAssertTrue(DialStore.shared.setRemoteControlValue(panelID: panel.id, path: path, value: update))
+        }
+        XCTAssertEqual(axis.integers.range, Int.min...Int.max)
+        try send("value", axis.integers.adjusted(current, steps: 1))
+        XCTAssertEqual(panel.values.value, 9_007_199_254_740_993)
+        try send("value", axis.integers.adjusted(panel.values.value, steps: -1))
+        XCTAssertEqual(panel.values.value, current)
+        XCTAssertEqual(axis.integers.adjusted(Int.max - 1, steps: 10), Int.max)
+        XCTAssertEqual(axis.integers.adjusted(Int.min + 1, steps: -10), Int.min)
+        XCTAssertEqual(seedAxis.integers.range, (Int.max - 1)...Int.max)
+        try send("seed", seedAxis.integers.roll(excluding: seed))
+        XCTAssertEqual(panel.values.seed, Int.max - 1)
+        try send("seed", seedAxis.integers.roll(excluding: panel.values.seed))
+        XCTAssertEqual(panel.values.seed, Int.max)
+        XCTAssertEqual(DialKitControlValue.integerEdit(42), .number(42))
+    }
+
+    func testIntegerAxisSupportsOlderSnapshotsAndHugeSteps() throws {
+        let legacy = DialAxis(Double(Int.min)...Double(Int.max), step: 1)
+        let decoded = try JSONDecoder().decode(DialAxis.self, from: JSONEncoder().encode(legacy))
+        XCTAssertEqual(decoded.integers.range, Int.min...Int.max)
+        XCTAssertNotEqual(decoded.integers.roll(excluding: Int.max), Int.max)
+        let axis = DialIntegerAxis(range: Int.min...Int.max, step: Int.max)
+        XCTAssertEqual(axis.adjusted(Int.min, steps: 2), Int.max - 1)
+        XCTAssertEqual(axis.adjusted(Int.min, steps: 10), Int.max - 1)
+        XCTAssertEqual(axis.adjusted(Int.max - 1, steps: -10), Int.min)
+        XCTAssertEqual(DialIntegerAxis(range: 4...4, step: 1).roll(excluding: 4), 4)
+    }
+
     func testStepperSnapsExactlyAcrossFullIntegerRange() {
         struct Model: Codable, Equatable { var value = Int.min + 1 }
         let panel = DialPanelState(name: "Stepper", initial: Model(), controls: [

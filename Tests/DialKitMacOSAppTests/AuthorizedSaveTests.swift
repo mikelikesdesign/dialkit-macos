@@ -99,6 +99,38 @@ final class AuthorizedSaveTests: XCTestCase {
         XCTAssertFalse(panel.hasSourceChanges)
     }
 
+    func testReversedRangeKeepsSourceOrderAcrossSavesAndRebuild() throws {
+        struct Style: Codable, Equatable { var limits = [0.86, 0.24] }
+        struct Card: Codable, Equatable { var style = Style(); var vector = [0.86, 0.24] }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("View.swift")
+        let source = #"let p = DialPanelState(name: "Card", initial: Card(style: Style(limits: [0.86, 0.24]), vector: [0.86, 0.24]), controls: [])"#
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let controls: [DialControl<Card>] = [
+            .range("band", keyPath: \.style.limits, range: 0...1, step: 0.1),
+            .vector("pair", keyPath: \.vector, range: 0...1, step: 0.1)
+        ]
+        let panel = DialPanelState(name: "Card", initial: Card(), controls: controls)
+        func save() throws -> String {
+            let edits = panel.sourceEdits()
+            let outcome = SourceSaver(root: folder).apply(.init(file: file.path, line: 1, type: "Card", edits: edits))
+            XCTAssertTrue(outcome.results.allSatisfy(\.saved))
+            panel.markSourceSaved(outcome.savedEdits(from: edits))
+            XCTAssertFalse(panel.hasSourceChanges)
+            return try String(contentsOf: file, encoding: .utf8)
+        }
+        panel.setValue("band", [0.4, 0.9])
+        panel.setValue("pair", [0.4, 0.2])
+        XCTAssertTrue(try save().contains("limits: [0.86, 0.4]), vector: [0.4, 0.24]"))
+        panel.setValue("band", [0.4, 0.7])
+        XCTAssertTrue(try save().contains("limits: [0.7, 0.4]"))
+        panel.resetValues()
+        let rebuilt = DialPanelState(name: "Card", initial: Card(style: Style(limits: [0.7, 0.4]), vector: [0.4, 0.24]), controls: controls)
+        XCTAssertEqual(panel.values, rebuilt.values)
+    }
+
     func testRoundedCoordinatesAndEmptyPathSaveThenSurviveRelaunch() throws {
         struct Drawing: Codable, Equatable {
             var band = [0.34, 0.86]

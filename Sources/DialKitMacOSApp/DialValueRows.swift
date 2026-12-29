@@ -37,31 +37,53 @@ enum DialKeyAdjustment {
     }
 }
 
-private struct DialScrubbableNumber: View {
+private struct DialScrubbableNumber<Value>: View {
     @FocusState private var focused: Bool
     let label: String
-    let value: Double
-    let step: Double
-    var unit = ""
-    let set: (Double) -> Void
+    let value: Value
+    let unit: String
+    let formatted: String
+    let parse: (String) -> Value?
+    let adjusted: (Value, Int) -> Value
+    let set: (Value) -> Void
     @State private var typing = false
     @State private var draft = ""
-    @State private var start: Double?
+    @State private var start: Value?
+
+    init(label: String, value: Double, step: Double, unit: String = "", set: @escaping (Double) -> Void) where Value == Double {
+        self.label = label
+        self.value = value
+        self.unit = unit
+        self.formatted = dialFormattedNumber(value, step: step)
+        self.parse = DialNumber.parse
+        self.adjusted = { $0 + Double($1) * step }
+        self.set = set
+    }
+
+    init(label: String, value: Int, axis: DialIntegerAxis, unit: String, set: @escaping (Int) -> Void) where Value == Int {
+        self.label = label
+        self.value = value
+        self.unit = unit
+        self.formatted = String(value)
+        self.parse = { Int($0.trimmingCharacters(in: .whitespaces)).map(axis.snap) }
+        self.adjusted = axis.adjusted
+        self.set = set
+    }
 
     var body: some View {
         if typing {
             DialInlineNumberTextField(text: $draft, onCommit: commit, onBlur: commit, onCancel: { typing = false })
                 .frame(width: 52, height: DialMetrics.fieldHeight)
         } else {
-            Text(dialFormattedNumber(value, step: step) + unit)
+            Text(formatted + unit)
                 .font(DialMetrics.readout).lineLimit(1).minimumScaleFactor(0.7)
                 .frame(minWidth: 26, minHeight: DialMetrics.fieldHeight)
                 .contentShape(Rectangle())
                 .focusable().focused($focused).focusEffectDisabled()
                 .background(.primary.opacity(focused ? 0.09 : 0), in: .rect(cornerRadius: 5))
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                    let direction = press.key == .leftArrow || press.key == .downArrow ? -1.0 : 1.0
-                    set(value + direction * step * (press.modifiers.contains(.shift) ? 10 : 1))
+                    let direction = press.key == .leftArrow || press.key == .downArrow ? -1 : 1
+                    set(adjusted(value, direction * (press.modifiers.contains(.shift) ? 10 : 1)))
                     return .handled
                 }
                 .onKeyPress(.return) { beginEditing(); return .handled }
@@ -69,22 +91,24 @@ private struct DialScrubbableNumber: View {
                 .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global).onChanged { drag in
                     let initial = start ?? value
                     start = initial
-                    set(initial + (drag.translation.width / 3).rounded() * step)
+                    if let steps = Int(exactly: (drag.translation.width / 3).rounded()) {
+                        set(adjusted(initial, steps))
+                    }
                 }.onEnded { _ in start = nil })
                 .help("Click to type or drag to scrub")
                 .accessibilityLabel(label)
-                .accessibilityValue(dialFormattedNumber(value, step: step) + unit)
-                .accessibilityAdjustableAction { set(value + ($0 == .increment ? step : -step)) }
+                .accessibilityValue(formatted + unit)
+                .accessibilityAdjustableAction { set(adjusted(value, $0 == .increment ? 1 : -1)) }
         }
     }
 
     private func beginEditing() {
-        draft = dialFormattedNumber(value, step: step)
+        draft = formatted
         typing = true
     }
 
     private func commit() {
-        if let value = DialNumber.parse(draft) { set(value) }
+        if let value = parse(draft) { set(value) }
         typing = false
     }
 }
@@ -241,17 +265,11 @@ struct DialIntegerRow: View {
             Text(title)
             Spacer()
             if !seed { stepButton(-1) }
-            DialScrubbableNumber(label: title, value: Double(value), step: axis.step, unit: axis.unit ?? "") {
-                if let next = Int(exactly: axis.snap($0)) { value = next }
-            }
+            DialScrubbableNumber(label: title, value: value, axis: axis.integers, unit: axis.unit ?? "") { value = $0 }
             .padding(.horizontal, 6).background(DialRowBackground(cornerRadius: 6))
             if seed {
                 Button {
-                    guard let low = Int(exactly: axis.range.lowerBound), let high = Int(exactly: axis.range.upperBound),
-                        low < high
-                    else { return }
-                    let roll = Int.random(in: low..<high)
-                    value = roll >= value ? roll + 1 : roll
+                    value = axis.integers.roll(excluding: value)
                 } label: {
                     Image(systemName: "dice").frame(width: DialMetrics.fieldHeight, height: DialMetrics.fieldHeight)
                     .background(DialRowBackground(cornerRadius: 6))
@@ -263,9 +281,9 @@ struct DialIntegerRow: View {
         }.dialRow(trailing: DialMetrics.fieldInset)
     }
 
-    private func stepButton(_ direction: Double) -> some View {
+    private func stepButton(_ direction: Int) -> some View {
         Button {
-            if let next = Int(exactly: axis.snap(Double(value) + axis.step * direction)) { value = next }
+            value = axis.integers.adjusted(value, steps: direction)
         } label: {
             Image(systemName: direction < 0 ? "minus" : "plus").frame(width: DialMetrics.fieldHeight, height: DialMetrics.fieldHeight)
                     .background(DialRowBackground(cornerRadius: 6))

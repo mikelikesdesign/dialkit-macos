@@ -157,10 +157,17 @@ public struct DialKitOptionSnapshot: Codable, Equatable, Identifiable {
 public enum DialKitControlValue: Codable, Equatable {
     case numbers([Double])
     case number(Double)
+    case integer(Int)
     case bool(Bool)
     case string(String)
     case spring(DialKitSpringValue)
     case transition(DialKitTransitionValue)
+
+    // Keep the existing wire format whenever it can carry the exact value.
+    package static func integerEdit(_ value: Int) -> Self {
+        if let number = Double(exactly: value) { return .number(number) }
+        return .integer(value)
+    }
 }
 
 public enum DialKitSpringValue: Codable, Equatable {

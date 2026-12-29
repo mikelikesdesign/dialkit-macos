@@ -36,7 +36,7 @@ public extension DialControl {
         let increment = step ?? (range.upperBound - range.lowerBound <= 1 ? 0.01 : 1)
         let axis = DialAxis(range, step: increment, unit: unit)
         return field(
-            path, keyPath, label,
+            path, keyPath, label, rangeKey: keyPath,
             normalize: { values, _ in
                 guard values.count == 2, values.allSatisfy(\.isFinite) else { return nil }
                 return values.map(axis.snap).sorted()
@@ -131,20 +131,10 @@ public extension DialControl {
         _ path: String, _ key: WritableKeyPath<Model, Int>, _ label: String?,
         _ range: ClosedRange<Int>, _ step: Int, _ unit: String?, seed: Bool
     ) -> Self {
-        let step = max(1, step)
-        let axis = DialAxis(Double(range.lowerBound)...Double(range.upperBound), step: Double(step), unit: unit)
+        let integers = DialIntegerAxis(range: range, step: step)
+        let axis = DialAxis(integers: integers, unit: unit)
         return field(
-            path, key, label, normalize: { value, _ in
-                let clamped = min(max(value, range.lowerBound), range.upperBound)
-                guard step > 1 else { return clamped }
-                // The nonnegative distance can span the entire unsigned range.
-                let offset = UInt(bitPattern: clamped &- range.lowerBound)
-                let remainder = Int(offset % UInt(step))
-                let up = step - remainder
-                if remainder < up { return clamped - remainder }
-                let (rounded, overflow) = clamped.addingReportingOverflow(up)
-                return overflow ? range.upperBound : min(rounded, range.upperBound)
-            },
+            path, key, label, normalize: { value, _ in integers.snap(value) },
             random: { _, _ in Int.random(in: range) }
         ) { value, _ in .integer(axis, seed: seed, value) }
     }

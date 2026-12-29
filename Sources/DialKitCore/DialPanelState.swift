@@ -159,6 +159,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     /// The initial value the code passed, to tell a real change apart from a repeat configure.
     private var codeInitial: Model
     private var sourceLiterals: SourceLiterals
+    private var reversedRanges: Set<WritableKeyPath<Model, [Double]>>
     /// Where this panel was created in your code (`#filePath` and `#line`), recorded
     /// automatically so the inspector's Save changes knows which file to update.
     public let sourceFile: String
@@ -248,6 +249,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         self.sourceDefaults = dialCopyModel(normalizedInitial)
         self.codeInitial = dialCopyModel(normalizedInitial)
         self.sourceLiterals = SourceLiterals(initial, normalized: normalizedInitial)
+        self.reversedRanges = Self.reversedRangeKeys(initial, controls: controls)
         self.presets = []
         self.activePresetID = nil
         self.onAction = onAction
@@ -296,6 +298,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             }
             // A repeat configure (e.g. onAppear) must preserve saves since launch.
             let literals = SourceLiterals(initial, normalized: normalized)
+            reversedRanges = Self.reversedRangeKeys(initial, controls: controls)
             if normalized != codeInitial || literals.declared != sourceLiterals.declared {
                 sourceLiterals = literals
                 oldDefaults = sourceDefaults
@@ -565,6 +568,26 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
 
     // MARK: - Save changes
 
+    private static func reversedRangeKeys(_ initial: Model, controls: [DialControl<Model>])
+        -> Set<WritableKeyPath<Model, [Double]>> {
+        Set(controls.flatMap { $0.node.fields() }.compactMap { _, field in
+            guard let key = field.rangeKey else { return nil }
+            let pair = initial[keyPath: key]
+            return pair.count == 2 && pair[0] > pair[1] ? key : nil
+        })
+    }
+
+    // A range sorts its handles for editing. Keep source comparisons, literal
+    // precision and acknowledgements in declaration order, even for nested keys.
+    private func swappingReversedRanges(_ model: Model) -> Model {
+        guard !reversedRanges.isEmpty else { return model }
+        var copy = dialCopyModel(model)
+        for key in reversedRanges where copy[keyPath: key].count == 2 {
+            copy[keyPath: key].swapAt(0, 1)
+        }
+        return copy
+    }
+
     /// Where the panel was declared, for Save changes. Nil unless the file is an
     /// absolute path, which only debug builds record.
     package var sourceSite: DialKitSourceSite? {
@@ -580,7 +603,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
 
     /// Top-level properties whose current values differ from your code.
     package func sourceEdits() -> [DialKitSourceEdit] {
-        dialKitSourceEdits(values: values, defaults: sourceDefaults).map { edit in
+        dialKitSourceEdits(values: swappingReversedRanges(values), defaults: swappingReversedRanges(sourceDefaults)).map { edit in
             var edit = edit
             sourceLiterals.prepare(old: &edit.old, new: &edit.new, path: [edit.key])
             edit.presetID = activePresetID
@@ -595,11 +618,11 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         var literals = sourceLiterals
         let edits = edits.map { literals.acknowledge($0) }
         func applyingEdits(to model: Model) -> Model? {
-            guard case var .object(fields)? = DialKitJSONValue(encoding: model) else { return nil }
+            guard case var .object(fields)? = DialKitJSONValue(encoding: swappingReversedRanges(model)) else { return nil }
             for edit in edits {
                 fields[edit.key] = edit.applying(to: fields[edit.key] ?? .null)
             }
-            return DialKitJSONValue.object(fields).decode(as: Model.self)
+            return DialKitJSONValue.object(fields).decode(as: Model.self).map(swappingReversedRanges)
         }
         guard let merged = applyingEdits(to: sourceDefaults) else { return }
         sourceDefaults = merged

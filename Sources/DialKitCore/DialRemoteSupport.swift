@@ -246,6 +246,9 @@ private func setRemoteControlValue(control: DialResolvedControl, value: DialKitC
         guard value.isFinite else { return false }
         field.set(value)
         return true
+    case let (.integer(_, _, field), .integer(integer)):
+        field.set(integer)
+        return true
     case let (.integer(_, _, field), .number(value)):
         guard let integer = Int(exactly: value) else { return false }
         field.set(integer)

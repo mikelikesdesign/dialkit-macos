@@ -166,6 +166,7 @@ struct DialEditContext<Model> {
 struct DialField<Model> {
     let path: String
     let label: String
+    let rangeKey: WritableKeyPath<Model, [Double]>?
     let matches: (Model) -> (Model) -> Bool
     let normalize: (inout Model, Model) -> Void
     let validateAssignment: Bool
@@ -225,6 +226,7 @@ public struct DialControl<Model> {
 
     static func field<Value: Equatable>(
         _ path: String, _ key: WritableKeyPath<Model, Value>, _ label: String?,
+        rangeKey: WritableKeyPath<Model, [Double]>? = nil,
         normalize: @escaping (Value, Value) -> Value? = { value, _ in value },
         normalizeEdit: ((Value, Value, DialEditContext<Value>) -> Value?)? = nil,
         fallbackValue: ((Value) -> Value)? = nil, validateAssignment: Bool = false,
@@ -243,7 +245,7 @@ public struct DialControl<Model> {
         return Self(
             node: .field(
                 DialField(
-                    path: path, label: label ?? dialFormattedLabel(path),
+                    path: path, label: label ?? dialFormattedLabel(path), rangeKey: rangeKey,
                     matches: { model in
                         let captured = model[keyPath: key]
                         return { $0[keyPath: key] == captured }

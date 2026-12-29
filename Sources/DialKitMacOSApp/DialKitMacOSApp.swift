@@ -447,7 +447,7 @@ private struct ControlInspectorView: View {
         case let .anchor(value):
             DialAnchorRow(title: control.label, value: binding(value, DialKitControlValue.string))
         case let .integer(axis, seed, value):
-            DialIntegerRow(title: control.label, axis: axis, seed: seed, value: binding(value) { .number(Double($0)) })
+            DialIntegerRow(title: control.label, axis: axis, seed: seed, value: binding(value, DialKitControlValue.integerEdit))
         case let .progress(duration, loop, value):
             DialProgressRow(title: control.label, source: .init(panelID: panelID, path: control.path),
                             duration: duration, loop: loop, value: binding(value, DialKitControlValue.number))

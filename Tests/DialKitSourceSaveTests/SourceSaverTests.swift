@@ -408,6 +408,51 @@ final class SourceSaverTests: XCTestCase {
         XCTAssertTrue(try read("Config.swift").contains("https://example.com"))
     }
 
+    func testQualifiedChildDoesNotWriteAnUnrelatedLocalDefault() throws {
+        let view = try write("Card.swift", """
+        struct Style { var radius = 8 }
+        struct Card {
+            var badge = Badge.Style()
+            var tag: Tag.Style<Badge.Style> = .init()
+            var missing = Missing.Style()
+        }
+        let p = DialPanelState(name: "Card", initial: Card(), controls: [])
+        """)
+        let original = try read("Card.swift")
+        try write("Styles.swift", """
+        enum Badge { struct Style { var radius = 8 } }
+        enum Tag { struct Style<T> { var radius = 8 } }
+        """)
+        let edits = ["badge", "tag", "missing"].enumerated().map { i, key in
+            DialKitSourceEdit(key: key, old: .object(["radius": .number(8)]),
+                              new: .object(["radius": .number(Double(10 + i))]))
+        }
+        let outcome = apply(file: view, line: 7, type: "Demo.Card", edits)
+        XCTAssertEqual(outcome.results.map(\.saved), [true, true, false])
+        XCTAssertEqual(try read("Card.swift"), original)
+        XCTAssertEqual(try read("Styles.swift"), """
+        enum Badge { struct Style { var radius = 10 } }
+        enum Tag { struct Style<T> { var radius = 11 } }
+        """)
+    }
+
+    func testNegativeDefaultKeepsSwiftAssignmentSeparateFromMinus() throws {
+        let view = try write("Knob.swift", """
+        struct Knob { var offset=1; var gain: Double=0.5 }
+        let p = DialPanelState(name: "Knob", initial: Knob(), controls: [])
+        """)
+        let outcome = apply(file: view, line: 2, type: "Knob", [
+            .init(key: "offset", old: .number(1), new: .number(-2)),
+            .init(key: "gain", old: .number(0.5), new: .number(-0.25))
+        ])
+        XCTAssertEqual(outcome.results.map(\.saved), [true, true])
+        XCTAssertTrue(try read("Knob.swift").contains("var offset = -2; var gain: Double = -0.25"))
+        XCTAssertTrue(apply(file: view, line: 2, type: "Knob", [
+            .init(key: "offset", old: .number(-2), new: .number(3))
+        ]).results.allSatisfy(\.saved))
+        XCTAssertTrue(try read("Knob.swift").contains("var offset = 3"))
+    }
+
     func testTellsApartNestedTypesWithTheSameName() throws {
         try write("Models.swift", """
         enum Settings {
