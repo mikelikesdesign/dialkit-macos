@@ -33,13 +33,59 @@ struct DialPanelTools: View {
     }
 }
 
+struct TimelineToggle: View {
+    @Binding var isVisible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // Web's 16-point timeline glyph, with a bottom-up reveal inside the tray.
+    private static let tray = Path { path in
+        path.move(to: CGPoint(x: 3.1728, y: 9.0625))
+        path.addCurve(to: CGPoint(x: 4.9513, y: 7.625), control1: CGPoint(x: 3.0015, y: 8.0815),
+                      control2: CGPoint(x: 3.2334, y: 7.625))
+        path.addLine(to: CGPoint(x: 11.0487, y: 7.625))
+        path.addCurve(to: CGPoint(x: 12.8272, y: 9.0625), control1: CGPoint(x: 12.7666, y: 7.625),
+                      control2: CGPoint(x: 12.9985, y: 8.0815))
+        path.addLine(to: CGPoint(x: 12.319, y: 11.9375))
+        path.addCurve(to: CGPoint(x: 10.0325, y: 13.375), control1: CGPoint(x: 12.1457, y: 12.9185),
+                      control2: CGPoint(x: 11.7504, y: 13.375))
+        path.addLine(to: CGPoint(x: 5.9675, y: 13.375))
+        path.addCurve(to: CGPoint(x: 3.681, y: 11.9375), control1: CGPoint(x: 4.2496, y: 13.375),
+                      control2: CGPoint(x: 3.8543, y: 12.9185))
+        path.closeSubpath()
+    }
+
+    var body: some View {
+        let label = isVisible ? "Hide timeline" : "Show timeline"
+        Button { isVisible.toggle() } label: {
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: 4.9513, y: 2.625))
+                    path.addLine(to: CGPoint(x: 11.0487, y: 2.625))
+                    path.move(to: CGPoint(x: 3.935, y: 5.125))
+                    path.addLine(to: CGPoint(x: 12.065, y: 5.125))
+                    path.addPath(Self.tray)
+                }.stroke(style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+                Self.tray.fill()
+                    .mask(alignment: .bottom) { Rectangle().frame(height: isVisible ? 16 : 0) }
+                    .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.38), value: isVisible)
+            }
+            .frame(width: 16, height: 16)
+            .frame(width: 26, height: 26)
+        }
+        .buttonStyle(PanelToolStyle(active: isVisible))
+        .accessibilityLabel(label)
+        .help(label)
+    }
+}
+
 private struct PanelToolStyle: ButtonStyle {
+    var active = false
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(hover ? DialTheme.textRoot : DialTheme.icon)
-            .background(hover || configuration.isPressed ? DialTheme.surfaceActive : .clear, in: .rect(cornerRadius: 5))
+            .foregroundStyle(hover || active ? DialTheme.textRoot : DialTheme.icon)
+            .background(active || hover || configuration.isPressed ? DialTheme.surfaceActive : .clear, in: .rect(cornerRadius: active ? 6 : 5))
             .contentShape(Rectangle())
             .onHover { hover = $0 }
     }

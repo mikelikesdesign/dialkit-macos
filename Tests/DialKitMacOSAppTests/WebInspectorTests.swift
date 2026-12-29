@@ -6,7 +6,7 @@ import DialkitmacOSProtocol
 
 final class WebInspectorTests: XCTestCase {
     @MainActor
-    func testInspectorPickerExcludesTimelinesWhenControlsAreAvailable() {
+    func testInspectorAndDockHaveSeparatePanels() {
         let motion = DialTimelineState(name: "Motion", clips: [
             "Spin": DialClip(at: 0, duration: 1)
         ], duration: 1, autoplay: false)
@@ -20,7 +20,27 @@ final class WebInspectorTests: XCTestCase {
         let demo = panel("Demo")
         XCTAssertEqual(titles([timeline, demo]), ["Demo"])
         XCTAssertEqual(titles([demo, timeline, panel("Card")]), ["Demo", "Card"])
-        XCTAssertEqual(titles([timeline]), [timeline.name])
+        XCTAssertEqual(titles([timeline]), [])
+        XCTAssertTrue(DialKitSessionSnapshot(appName: "App", panels: [demo]).timelinePanels.isEmpty)
+        XCTAssertEqual(DialKitSessionSnapshot(appName: "App", panels: [timeline]).timelinePanels, [timeline])
+        let mixed = DialKitSessionSnapshot(appName: "App", panels: [demo, timeline, panel("Card")])
+        XCTAssertEqual(mixed.timelinePanels, [timeline])
+    }
+
+    func testTimelineColorsFollowGroupHeadings() {
+        let clip = DialClip(duration: 1)
+        let grouped = ["A.enter": clip, "B.enter": clip, "C.exit": clip]
+        let groups = TimelineGroup.make(from: grouped)
+        XCTAssertEqual(groups.map(\.color), [DialTheme.clip, DialTheme.alternateClip, DialTheme.alternateClip])
+        let mixed = TimelineGroup.make(from: grouped.merging(["Pulse": clip, "Spin": clip]) { a, _ in a })
+        XCTAssertEqual(mixed.first?.keys, ["Pulse", "Spin"])
+        XCTAssertEqual(mixed.map(\.color), [DialTheme.clip, DialTheme.clip, DialTheme.alternateClip, DialTheme.alternateClip])
+    }
+
+    func testDockHeightPreservesInspectorSpace() {
+        XCTAssertEqual(TimelineDock.clampedHeight(300, available: 680), 300)
+        XCTAssertEqual(TimelineDock.clampedHeight(500, available: 360), 228)
+        XCTAssertEqual(TimelineDock.clampedHeight(-12, available: 360), 144)
     }
 
     @MainActor
@@ -28,7 +48,7 @@ final class WebInspectorTests: XCTestCase {
         let service = DialKitInspectorService(port: nil)
         let timeline = DialTimelineState(name: "Poster motion", clips: [
             "Spin": DialClip(at: 0, duration: 2.5),
-            "Pulse": DialClip(at: 0.25, duration: 2)
+            "Pulse": DialClip(at: 0.25, steps: [.init(duration: 0.8, to: [:]), .init(duration: 1.2, to: [:])])
         ], duration: 3, autoplay: false)
         let axis = DialAxis(0...100, step: 1)
         var panel = DialKitPanelSnapshot(id: UUID(), name: "Poster", controls: [
@@ -51,17 +71,24 @@ final class WebInspectorTests: XCTestCase {
         panel.playbackSpeed = 1
         panel.shortcuts = ["radius": "r", "dark": "d"]
         panel.baseVersionName = "V1"
-        service.handle(.snapshot(.init(appName: "Demo", panels: [panel, timeline.panel.panelBox.remoteSnapshot])))
-        let views: [(String, AnyView, CGFloat, ColorScheme)] = [
-            ("panel", AnyView(InspectorView(appearance: .constant(.dark))), 344, .dark),
-            ("panel-light", AnyView(InspectorView(appearance: .constant(.light))), 344, .light),
-            ("timeline", AnyView(TimelineWindow()), 400, .dark),
-            ("timeline-light", AnyView(TimelineWindow()), 400, .light)
+        let motion = timeline.panel.panelBox.remoteSnapshot
+        var collapsed = motion
+        collapsed.isOpen = false
+        let views: [(String, [DialKitPanelSnapshot], CGFloat, ColorScheme)] = [
+            ("panel", [panel], 720, .dark),
+            ("panel-light", [panel], 720, .light),
+            ("timeline", [panel, motion], 720, .dark),
+            ("timeline-light", [panel, motion], 420, .light),
+            ("timeline-only", [motion], 420, .dark),
+            ("timeline-collapsed", [panel, collapsed], 420, .light)
         ]
-        for (name, content, width, scheme) in views {
+        let width: CGFloat = 344
+        for (name, panels, height, scheme) in views {
+            service.handle(.snapshot(.init(appName: "Demo", panels: panels)))
+            let content = InspectorView(appearance: .constant(scheme == .light ? .light : .dark))
             let root = content.environmentObject(service).environment(\.colorScheme, scheme)
             let host = NSHostingView(rootView: root)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 720),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                                   styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             window.contentView = host
@@ -69,6 +96,7 @@ final class WebInspectorTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(150))
             host.layoutSubtreeIfNeeded()
             XCTAssertLessThanOrEqual(host.frame.width, width, name)
+            XCTAssertLessThanOrEqual(host.frame.height, height, name)
             XCTAssertGreaterThan(host.frame.height, 0)
             if let folder = ProcessInfo.processInfo.environment["DIAL_RENDERS"] {
                 let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))

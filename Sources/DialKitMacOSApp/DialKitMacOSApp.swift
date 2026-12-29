@@ -41,14 +41,6 @@ struct DialKitMacOSApp: App {
                 .onChange(of: appearance.wrappedValue) { _, _ in applyAppearance() }
         }
         .defaultSize(width: 390, height: 720)
-
-        Window("Timelines", id: "timelines") {
-            TimelineWindow()
-                .environmentObject(service)
-                .frame(minWidth: 400, minHeight: 240)
-                .preferredColorScheme(followSystem ? nil : isDarkMode ? .dark : .light)
-        }
-        .defaultSize(width: 760, height: 420)
     }
 
     private func applyAppearance() {
@@ -122,9 +114,11 @@ private struct AppearanceRow: View {
 
 extension DialKitSessionSnapshot {
     var inspectorPanels: [DialKitPanelSnapshot] {
-        // Timelines have their own window. Keep timeline-only sessions usable here too.
-        let controls = panels.filter { $0.timeline == nil }
-        return controls.isEmpty ? panels : controls
+        panels.filter { $0.timeline == nil }
+    }
+
+    var timelinePanels: [DialKitPanelSnapshot] {
+        panels.filter { ($0.timeline?.duration ?? 0) > 0 }
     }
 }
 
@@ -132,32 +126,49 @@ struct InspectorView: View {
     @EnvironmentObject private var service: DialKitInspectorService
     @Binding var appearance: InspectorAppearance
     @State private var selectedPanelID: UUID?
+    @State private var timelineVisible = true
+    @State private var dockHeight: CGFloat = 400
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let panels = service.snapshot?.inspectorPanels ?? []
-        ZStack {
-            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+        let timelines = service.snapshot?.timelinePanels ?? []
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    if let panel = panels.first(where: { $0.id == selectedPanelID }) ?? panels.first {
+                        ScrollView(showsIndicators: false) {
+                            StandalonePanelInspectorView(
+                                panels: panels,
+                                panel: panel,
+                                selectedPanelID: $selectedPanelID,
+                                appearance: $appearance,
+                                timelineVisibility: timelines.isEmpty ? nil : $timelineVisible
+                            )
+                            .padding(8)
+                        }
+                    } else if !timelines.isEmpty {
+                        timelineOnlyHeader
+                    } else {
+                        emptyState
+                    }
 
-            if let panel = panels.first(where: { $0.id == selectedPanelID }) ?? panels.first {
-                ScrollView(showsIndicators: false) {
-                    StandalonePanelInspectorView(
-                        panels: panels,
-                        panel: panel,
-                        selectedPanelID: $selectedPanelID,
-                        appearance: $appearance
-                    )
-                    .padding(8)
+                    if !timelines.isEmpty {
+                        TimelineDock(panels: timelines, height: $dockHeight, availableHeight: geometry.size.height)
+                            .frame(height: timelineVisible ? nil : 0, alignment: .top)
+                            .clipped()
+                            .allowsHitTesting(timelineVisible)
+                            .accessibilityHidden(!timelineVisible)
+                    }
                 }
-            } else {
-                emptyState
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: timelineVisible)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
             connectionFooter
                 .frame(maxWidth: .infinity)
                 .padding(.top, 8)
-                .background(Color(nsColor: .windowBackgroundColor))
         }
+        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
         .focusEffectDisabled()
         .onChange(of: panels.map(\.id)) { _, panelIDs in
             guard !panelIDs.isEmpty else {
@@ -171,6 +182,23 @@ struct InspectorView: View {
 
             selectedPanelID = panelIDs.first
         }
+    }
+
+    private var timelineOnlyHeader: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Timeline").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                TimelineToggle(isVisible: $timelineVisible)
+            }
+            .frame(height: DialMetrics.titleHeight)
+            AppearanceRow(appearance: $appearance)
+        }
+        .padding(.horizontal, DialMetrics.panelInset)
+        .padding(.bottom, DialMetrics.panelInset)
+        .background(DialTheme.panelBackground, in: .rect(cornerRadius: DialMetrics.panelRadius))
+        .padding(8)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var emptyState: some View {
@@ -238,24 +266,21 @@ struct InspectorView: View {
 
 private struct StandalonePanelInspectorView: View {
     @StateObject private var highlight = ShortcutHighlight()
-    @EnvironmentObject private var service: DialKitInspectorService
-    @Environment(\.openWindow) private var openWindow
     let panels: [DialKitPanelSnapshot]
     let panel: DialKitPanelSnapshot
     @Binding var selectedPanelID: UUID?
     @Binding var appearance: InspectorAppearance
+    let timelineVisibility: Binding<Bool>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 panelHeader
-                if service.snapshot?.panels.contains(where: { $0.timeline != nil }) == true {
-                    Button { openWindow(id: "timelines") } label: {
-                        Image(systemName: "timeline.selection").frame(width: 24, height: 32)
-                    }.buttonStyle(.plain).help("Open timelines in a separate window")
+                if let timelineVisibility {
+                    TimelineToggle(isVisible: timelineVisibility)
                 }
                 if let speed = panel.playbackSpeed {
-                    DialPanelTools(panelID: panel.id, speed: speed, showTools: panel.timeline == nil)
+                    DialPanelTools(panelID: panel.id, speed: speed)
                 }
             }
             .foregroundStyle(DialTheme.icon)
@@ -320,7 +345,6 @@ private struct StandalonePanelInspectorView: View {
 }
 
 private struct PanelControlsView: View {
-    @EnvironmentObject private var service: DialKitInspectorService
     let panel: DialKitPanelSnapshot
 
     @State private var expandedGroups: [String: Bool] = [:]
@@ -332,22 +356,13 @@ private struct PanelControlsView: View {
             VersionGalleryView(panel: panel)
                 .padding(.bottom, DialMetrics.rowGap)
 
-            controlsContent
+            DialControlList(panelID: panel.id, controls: panel.controls, expansionBinding: expansionBinding)
         }
         .onAppear {
             expandedGroups = expandedGroups.filter { accordionIDs.contains($0.key) }
         }
         .onChange(of: accordionIDs) { _, newValue in
             expandedGroups = expandedGroups.filter { newValue.contains($0.key) }
-        }
-    }
-
-    private var controlsContent: some View {
-        VStack(spacing: DialMetrics.folderGap) {
-            if let timeline = panel.timeline, timeline.duration > 0 {
-                DialTimelineEditor(panelID: panel.id, timeline: timeline)
-            }
-            DialControlList(panelID: panel.id, controls: panel.controls, expansionBinding: expansionBinding)
         }
     }
 

@@ -18,6 +18,21 @@ final class WebParityTests: XCTestCase {
          .transition("curve", keyPath: \.curve)]
     }
 
+    func testResetTimelineRestoresDefaultsInsideCurrentVersion() throws {
+        let timeline = DialTimelineState(name: "Motion", clips: ["Spin": DialClip(duration: 1)],
+                                         autoplay: false, persistPresets: false)
+        timeline.clips["Spin"]?.duration = 2
+        timeline.panel.keepEdits()
+        timeline.panel.newVersion()
+        let version = try XCTUnwrap(timeline.panel.activePresetID)
+        timeline.clips["Spin"]?.duration = 3
+        timeline.panel.panelBox.perform(.reset(folder: nil))
+        XCTAssertEqual(timeline.panel.activePresetID, version)
+        XCTAssertEqual(timeline.clips["Spin"]?.duration, 1)
+        timeline.panel.clearActivePreset()
+        XCTAssertEqual(timeline.clips["Spin"]?.duration, 2)
+    }
+
     func testSourceSavePreservesEarlierVersionsThroughRelaunchAndRebuild() throws {
         let key = UUID().uuidString
         let store = try XCTUnwrap(UserDefaults(suiteName: key))

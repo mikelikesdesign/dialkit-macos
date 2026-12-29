@@ -716,7 +716,14 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     }
 
     public func randomize(in folder: String? = nil) { batch(folder, random: true) }
-    public func reset(in folder: String? = nil) { batch(folder, random: false) }
+    public func reset(in folder: String? = nil) {
+        // Timelines store clips directly without control fields. Reset the active version in place.
+        if folder == nil, panelBox.timelineProvider != nil {
+            values = resetDefaults
+        } else {
+            batch(folder, random: false)
+        }
+    }
 
     private func unlockedFields(in folder: String?) -> [(String, DialField<Model>)] {
         fields.filter { path, _ in

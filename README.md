@@ -284,7 +284,7 @@ Present this controller through your existing scene or navigation setup. AppKit 
 
 - **Make a clickable app.** Run `bash Scripts/package-app.sh` to build a local app bundle with its Finder icon at `.build/package-app/Dialkit macOS.app`. No separate download is needed.
 - **Start and stop.** The first `swift run dialkit-macos` compiles the Dialkit panel; later runs reuse the build. Stop it with **Control-C** in Terminal. `swift run dialkit run` does the same thing.
-- **Theme.** The Dialkit panel starts in dark mode. Choose **Light**, **Dark**, or **System** in the Theme row. Your choice persists across launches and applies to the inspector and Timelines window. The connected app keeps its own appearance.
+- **Theme.** The Dialkit panel starts in dark mode. Choose **Light**, **Dark**, or **System** in the Theme row. Your choice persists across launches and applies to the inspector and its timeline dock. The connected app keeps its own appearance.
 - **Sliders.** Click the track to jump there with a quick spring, or drag to scrub relative to the current value. Click the numeric readout to type an exact value. The click animation respects Reduce Motion.
 - **One at a time.** The Dialkit panel listens on `127.0.0.1:44777`. Run only one copy at a time.
 - **After updating the package**, rebuild both the Dialkit panel and your app so their message formats match. Invalid numeric controls are omitted with a status log while other controls keep updating.
@@ -381,7 +381,7 @@ Draw a stroke to replace the curve. Drag square anchors or round tangent handles
 
 ### Timeline
 
-A `DialTimelineState` appears as its own panel in the Mac inspector. Keep it alive in your app and read the sampled values when drawing.
+Each `DialTimelineState` appears in the dock at the bottom of the Mac inspector. Keep it alive in your app and read the sampled values when drawing.
 
 ```swift
 @StateObject private var motion = DialTimelineState(name: "Card motion", clips: [
@@ -395,7 +395,7 @@ A `DialTimelineState` appears as its own panel in the Mac inspector. Keep it ali
 
 Drag the playhead to scrub, drag a clip to move it, or drag an edge to resize it. Click a clip to edit timing, endpoints, looping, and transitions. For a sequence, click the step you want or focus the bar, move with Left and Right and press Return. The popover edits that step. Choose **Edit clip** for shared settings. Faint bars preview repeats when looping is enabled. Use `steps: [DialStep]` for a sequence or `props: [String: DialTrack]` for independently delayed properties. Group clips with dotted names such as `card.enter`. Set `loopFrom: 0` on the timeline to repeat from the start. From code, call `play()`, `pause()`, `replay()`, or `seek(_:)`. The inspector speed button cycles through 100%, 25%, and 5% for progress and timelines without changing stored durations.
 
-Use **Window → Timelines** to keep all animations visible alongside a parameter panel. Collapse a timeline to keep just its scrubber. Closing the window leaves playback running. Drag the handle below the tracks to change their height, or focus it and press Up or Down. Option-drag the ruler or Command/Control-scroll to zoom around the pointer. Scroll horizontally to pan. Shift-drag the ruler to reset zoom and seek.
+When a timeline is available, the dock starts open. Click the tray icon in the inspector header to hide or show the dock. The icon fills when the dock is visible. Hiding the dock leaves playback running. Drag its top handle to resize it, or focus the handle and press Up or Down. Collapse an individual timeline to keep its toolbar and scrubber. The toolbar includes play, rewind, the version menu, Copy, Reset, and Save when authorized. Reset restores the selected version’s clips to their source defaults. The version menu also offers speed and zoom controls. Option-drag the ruler or Command/Control-scroll to zoom around the pointer. Scroll horizontally to pan. Shift-drag the ruler to reset zoom and seek.
 
 Click a composite clip to expand its property tracks. A tilde marks a bar whose length depends on spring physics. Tune stiffness, damping, and mass to change its settling time. For a single time spring or easing, the sample’s `transition` uses the bar’s duration. The sample also exposes `loop`, `started`, `active`, `done`, `progress`, `step`, `from`, `to`, and `animate`.
 
@@ -457,7 +457,7 @@ For a panel using `ControlsModel`, apply `.animation(cardAnimation(dial.values.s
 
 Every `DialPanelState` registers itself while it is alive, so you can have as many panels as you like. Keep them in `@StateObject` for SwiftUI views, or in a longer-lived object for app-wide values.
 
-The macOS inspector always shows the top-level controls. You can collapse individual groups. A single control panel shows its name as a plain title. With multiple control panels, the title becomes a picker. Use the timeline icon to open timelines in a separate window.
+The macOS inspector always shows the top-level controls. You can collapse individual groups. A single control panel shows its name as a plain title. With multiple control panels, the title becomes a picker. Timelines stay in the [timeline dock](#timeline).
 
 Struct models are recommended. Models containing reference objects are copied through `Codable`, which must preserve their tuning state. For class models, use the controls or assign `values` to publish changes.
 

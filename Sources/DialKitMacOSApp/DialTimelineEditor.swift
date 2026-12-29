@@ -2,71 +2,172 @@ import DialkitmacOS
 import DialkitmacOSProtocol
 import SwiftUI
 
-/// A separate window keeps the parameter panel usable during playback.
-struct TimelineWindow: View {
-    @EnvironmentObject private var service: DialKitInspectorService
+struct TimelineDock: View {
+    let panels: [DialKitPanelSnapshot]
+    @Binding var height: CGFloat
+    let availableHeight: CGFloat
+    @GestureState private var translation: CGFloat = 0
+    @State private var contentHeight: CGFloat = .infinity
+
+    static func clampedHeight(_ proposed: CGFloat, available: CGFloat) -> CGFloat {
+        // Keep the inspector header, actions and version strip accessible.
+        min(max(144, proposed), max(0, available - 132))
+    }
+
+    private func resized(by delta: CGFloat) -> CGFloat {
+        let start = min(contentHeight, Self.clampedHeight(height, available: availableHeight))
+        return Self.clampedHeight(start + delta, available: availableHeight)
+    }
 
     var body: some View {
-        let panels = service.snapshot?.panels.filter { ($0.timeline?.duration ?? 0) > 0 } ?? []
-        ScrollView {
-            VStack(spacing: 14) {
+        VStack(spacing: 0) {
+            Capsule().fill(DialTheme.border)
+                .frame(width: 32, height: 3)
+                .frame(maxWidth: .infinity).frame(height: 16)
+                .contentShape(Rectangle())
+                .focusable()
+                .accessibilityLabel("Timeline dock height")
+                .accessibilityValue("\(Int(resized(by: -translation))) points")
+                .accessibilityAdjustableAction { direction in
+                    height = resized(by: direction == .increment ? 20 : -20)
+                }
+                .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                    height = resized(by: key.key == .upArrow ? 20 : -20)
+                    return .handled
+                }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($translation) { drag, offset, _ in offset = drag.translation.height }
+                    .onEnded { height = resized(by: -$0.translation.height) })
+            sections
+        }
+        .frame(height: min(contentHeight, resized(by: -translation)))
+        .background(DialTheme.panelBackground, in: .rect(cornerRadius: DialMetrics.panelRadius))
+        .clipShape(.rect(cornerRadius: DialMetrics.panelRadius))
+        .padding([.horizontal, .bottom], 8)
+    }
+
+    private var sections: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 0) {
                 ForEach(panels) { panel in
                     if let timeline = panel.timeline {
-                        VStack(spacing: 8) {
-                            HStack {
-                                Button {
-                                    service.command(.setOpen(panel.isOpen == false), panelID: panel.id)
-                                } label: {
-                                    Label(panel.name, systemImage: panel.isOpen == false ? "chevron.right" : "chevron.down")
-                                        .lineLimit(1)
-                                }
-                                .buttonStyle(.plain).font(.headline)
-                                Spacer()
-                                DialPanelTools(panelID: panel.id, speed: panel.playbackSpeed, showTools: false)
-                                Menu {
-                                    Button(panel.baseVersionName ?? "V1") { service.clearActivePreset(panelID: panel.id) }
-                                    ForEach(panel.presets) { item in
-                                        Button(item.name) { service.loadPreset(panelID: panel.id, presetID: item.id) }
-                                    }
-                                    Divider()
-                                    Button("New version") { service.savePreset(panelID: panel.id, name: "") }
-                                } label: {
-                                    Text(panel.presets.first { $0.id == panel.activePresetID }?.name ?? panel.baseVersionName ?? "V1")
-                                }.frame(maxWidth: 108)
-                            }
-                            if panel.isOpen == false {
-                                DialTimelineScrubber(panelID: panel.id, timeline: timeline)
-                                    .coordinateSpace(name: panel.id)
-                            } else {
-                                DialTimelineEditor(panelID: panel.id, timeline: timeline)
-                                SaveChangesButtons(panel: panel, disabled: service.versionOverviewPanelID == panel.id)
-                                    .frame(maxWidth: 300)
-                            }
-                        }.padding(12).background(.primary.opacity(0.04), in: .rect(cornerRadius: 12))
+                        if panel.id != panels.first?.id { Divider().padding(.vertical, 5) }
+                        DialTimelineEditor(panel: panel, timeline: timeline)
                     }
                 }
-            }.padding()
+            }
+            .padding([.horizontal, .bottom], DialMetrics.panelInset)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 + 16 }
         }
-        .background(DialTheme.panelBackground)
-        .overlay {
-            if panels.isEmpty { ContentUnavailableView("No timelines connected", systemImage: "clock") }
+    }
+}
+
+private struct TimelineToolbar: View {
+    @EnvironmentObject private var service: DialKitInspectorService
+    let panel: DialKitPanelSnapshot
+    let timeline: DialKitTimelineSnapshot
+    let compact: Bool
+    @Binding var viewport: TimelineViewport
+    private var open: Bool { panel.isOpen != false }
+
+    var body: some View {
+        HStack(spacing: compact ? 4 : 6) {
+            Text(panel.name)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DialTheme.textRoot)
+                .lineLimit(1)
+                .padding(.leading, 3)
+                .frame(maxWidth: open ? .infinity : (compact ? 64 : 112), alignment: .leading)
+                .help(panel.name)
+            if !open {
+                DialTimelineScrubber(panelID: panel.id, timeline: timeline, overview: true)
+                    .frame(minWidth: 30, maxWidth: .infinity).layoutPriority(-1)
+            }
+            HStack(spacing: 0) {
+                Button {
+                    service.command(timeline.isPlaying ? .pause : .play, panelID: panel.id)
+                } label: {
+                    Image(systemName: timeline.isPlaying ? "pause.fill" : "play.fill").frame(width: 30)
+                }
+                .help(timeline.isPlaying ? "Pause" : "Play")
+                Rectangle().fill(DialTheme.rowLine).frame(width: 1, height: 30)
+                Button {
+                    viewport.pan(by: -viewport.offset)
+                    service.command(.seek(0), panelID: panel.id)
+                } label: {
+                    Image(systemName: "backward.end.fill").frame(width: 30)
+                }.accessibilityLabel("Rewind to start").help("Rewind to start")
+            }
+            .buttonStyle(VersionActionStyle(compact: true, height: 30))
+            .background(DialTheme.quiet)
+            .clipShape(.rect(cornerRadius: 7))
+            versions
+            SaveChangesButtons(panel: panel, disabled: service.versionOverviewPanelID == panel.id, inTimeline: true)
+            Button { service.command(.reset(folder: nil), panelID: panel.id) } label: {
+                Image(systemName: "arrow.counterclockwise").frame(width: 24, height: 30)
+            }.accessibilityLabel("Reset timeline").help("Reset timeline to original values")
+            Button { service.command(.setOpen(!open), panelID: panel.id) } label: {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: compact ? 19 : 20, height: 30)
+            }.accessibilityLabel(open ? "Collapse timeline" : "Expand timeline")
+                .help(open ? "Collapse timeline" : "Expand timeline")
         }
-        .focusEffectDisabled()
+        .foregroundStyle(DialTheme.textMuted)
+        .frame(height: 44)
+    }
+
+    private var versions: some View {
+        Menu {
+            Button(panel.baseVersionName ?? "V1") { service.clearActivePreset(panelID: panel.id) }
+            ForEach(panel.presets) { item in
+                Button(item.name) { service.loadPreset(panelID: panel.id, presetID: item.id) }
+            }
+            Button("New version") { service.savePreset(panelID: panel.id, name: "") }
+            Divider()
+            if let speed = panel.playbackSpeed {
+                Button("Cycle playback speed (\(Int(speed * 100))%)") {
+                    service.command(.cycleSpeed, panelID: panel.id)
+                }
+            }
+            Menu("Zoom") {
+                ForEach([1, 2, 4, 8, 16], id: \.self) { scale in
+                    Button("\(scale)×") { viewport.zoom(to: Double(scale), around: 0.5) }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(panel.presets.first { $0.id == panel.activePresetID }?.name ?? panel.baseVersionName ?? "V1")
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(DialTheme.textPrimary)
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 8)
+            .frame(width: compact ? 53 : 78, height: 30)
+            .background(DialTheme.quiet, in: .rect(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Timeline versions, speed and zoom")
+        .help("Timeline versions, speed and zoom")
     }
 }
 
 /// The app owns the clock and model. Opening another panel doesn't stop the timeline.
 struct DialTimelineEditor: View {
     @EnvironmentObject private var service: DialKitInspectorService
-    let panelID: UUID
+    let panel: DialKitPanelSnapshot
     let timeline: DialKitTimelineSnapshot
+    private var panelID: UUID { panel.id }
     @State private var editing: String?
     @State private var viewport = TimelineViewport()
     @State private var collapsed = Set<String>()
     @State private var expandedTracks = Set<String>()
     @FocusState private var focusedClip: String?
-    @State private var trackHeight: CGFloat = 280
-    @State private var startHeight: CGFloat?
+    @State private var compact = true
+    private var labelWidth: CGFloat { compact ? 86 : 112 }
 
     private func send(_ action: DialKitPanelCommand) {
         service.command(action, panelID: panelID)
@@ -80,63 +181,12 @@ struct DialTimelineEditor: View {
 
     var body: some View {
         let clips = timeline.clips.decode(as: [String: DialClip].self) ?? [:]
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    send(timeline.isPlaying ? .pause : .play)
-                } label: {
-                    Image(systemName: timeline.isPlaying ? "pause.fill" : "play.fill").frame(width: 26, height: 32)
-                }.help(timeline.isPlaying ? "Pause" : "Play")
-                Button {
-                    send(.replay)
-                } label: {
-                    Image(systemName: "backward.end.fill").frame(width: 26, height: 32)
-                }.help("Replay")
-                Text(String(format: "%.3fs / %.2fs", timeline.time, timeline.duration)).monospacedDigit()
-                Spacer()
-                Button {
-                    viewport.zoom(to: viewport.scale >= 8 ? 1 : viewport.scale * 2, around: 0.5)
-                } label: {
-                    Text(String(format: "%.0f×", viewport.scale)).frame(width: 32, height: 32)
-                }.help("Timeline zoom")
-            }.dialRow()
-
-            let rows = clips.reduce(0) { $0 + 1 + (expandedTracks.contains($1.key) ? $1.value.props.count : 0) }
-            let groups = Set(clips.keys.filter { $0.contains(".") }.map { $0.prefix { $0 != "." } })
-            let contentHeight = CGFloat(64 + 42 * rows + 26 * groups.count)
-            GeometryReader { proxy in
-                let width = max(1, proxy.size.width - 12)
-                ScrollView(.vertical) {
-                    tracks(clips)
-                        .frame(width: width * viewport.scale)
-                        .offset(x: -viewport.offset * width)
-                        .frame(width: width, alignment: .leading)
-                        .clipped()
-                }
-                .coordinateSpace(name: panelID)
-                .background(TimelineWheel(viewport: $viewport))
-                .padding(.horizontal, 6)
+        VStack(spacing: 0) {
+            TimelineToolbar(panel: panel, timeline: timeline, compact: compact, viewport: $viewport)
+            if panel.isOpen != false {
+                tracks(clips)
             }
-            .frame(height: min(trackHeight, contentHeight))
-            if contentHeight > 90 {
-                Capsule().fill(.secondary.opacity(0.45)).frame(width: 44, height: 4)
-                    .frame(maxWidth: .infinity, minHeight: 12)
-                    .contentShape(Rectangle())
-                    .focusable()
-                    .focusEffectDisabled()
-                    .accessibilityLabel("Timeline height")
-                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                        trackHeight = min(contentHeight, max(88, min(contentHeight, trackHeight) + (key.key == .upArrow ? -20 : 20)))
-                        return .handled
-                    }
-                    .gesture(DragGesture(coordinateSpace: .global).onChanged { drag in
-                        let initial = startHeight ?? min(trackHeight, contentHeight)
-                        startHeight = initial
-                        trackHeight = min(contentHeight, max(88, initial + drag.translation.height))
-                    }.onEnded { _ in startHeight = nil })
-            }
-
-            if let key = editing, let clip = clips[key] {
+            if panel.isOpen != false, let key = editing, let clip = clips[key] {
                 HStack {
                     Text(key).fontWeight(.semibold)
                     Spacer()
@@ -150,6 +200,7 @@ struct DialTimelineEditor: View {
                 ).id(key)
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width + 2 * DialMetrics.panelInset <= 440 } action: { compact = $0 }
         .onKeyPress(.escape) {
             guard let editing else { return .ignored }
             focusedClip = editing
@@ -161,54 +212,126 @@ struct DialTimelineEditor: View {
     }
 
     private func tracks(_ clips: [String: DialClip]) -> some View {
-        let groups = Dictionary(grouping: clips.keys) { key in
-            key.split(separator: ".").count > 1 ? String(key.prefix { $0 != "." }) : ""
-        }
-        return VStack(alignment: .leading, spacing: 6) {
+        let groups = TimelineGroup.make(from: clips)
+        return VStack(spacing: 0) {
             DialTimelineScrubber(panelID: panelID, timeline: timeline, viewport: $viewport)
-            ForEach(groups.keys.sorted(), id: \.self) { group in
-                if !group.isEmpty {
+                .padding(.leading, labelWidth)
+            ForEach(groups) { group in
+                if !group.id.isEmpty {
                     Button {
-                        if !collapsed.insert(group).inserted { collapsed.remove(group) }
+                        if !collapsed.insert(group.id).inserted { collapsed.remove(group.id) }
                     } label: {
-                        Label(group, systemImage: collapsed.contains(group) ? "chevron.right" : "chevron.down")
-                    }
+                        HStack(spacing: 4) {
+                            Text(group.id).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: collapsed.contains(group.id) ? "chevron.right" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(DialTheme.textSection)
+                        .padding(.horizontal, 6).frame(width: labelWidth, height: 28)
+                        .contentShape(Rectangle())
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !collapsed.contains(group) {
-                    ForEach((groups[group] ?? []).sorted(), id: \.self) { key in
-                        if let clip = clips[key] {
-                            ClipBar(
-                                panelID: panelID, name: key, duration: timeline.duration, clip: clip,
-                                update: { update(key, $0) }, edit: {
-                                    if !clip.props.isEmpty, !expandedTracks.insert(key).inserted {
-                                        expandedTracks.remove(key)
-                                        if editing == key { editing = nil }
-                                    } else { editing = key }
-                                })
-                                .focused($focusedClip, equals: key)
-                            ForEach(expandedTracks.contains(key) ? clip.props.keys.sorted() : [], id: \.self) { property in
-                                if let track = clip.props[property] {
-                                    ClipBar(
-                                        panelID: panelID, name: "↳ " + property, duration: timeline.duration,
-                                        clip: DialClip(at: clip.at + track.delay, transition: clip.transition, loop: clip.loop, steps: track.steps),
-                                        update: { edited in
-                                            var next = clip
-                                            next.props[property]?.delay = max(0, edited.at - clip.at)
-                                            next.props[property]?.steps = edited.steps
-                                            update(key, next)
-                                        }, edit: { editing = key })
-                                }
+                if !collapsed.contains(group.id) {
+                    VStack(spacing: 0) {
+                        ForEach(group.keys, id: \.self) { key in
+                            if let clip = clips[key] {
+                                clipRows(key, clip, group)
                             }
                         }
                     }
+                    .background(DialTheme.surface)
+                    .clipShape(.rect(cornerRadius: DialMetrics.rowRadius))
                 }
             }
         }
         .overlay {
             GeometryReader { proxy in
-                Rectangle().fill(.primary.opacity(0.7)).frame(width: 1).padding(.top, 24)
-                    .offset(x: proxy.size.width * min(1, timeline.time / timeline.duration))
-            }.allowsHitTesting(false)
+                let width = proxy.size.width
+                let x = width * (timeline.time / timeline.duration * viewport.scale - viewport.offset)
+                if x >= 0, x <= width {
+                    Rectangle().fill(DialTheme.textRoot)
+                        .frame(width: 1.5).padding(.top, 14)
+                        .offset(x: x - 0.75)
+                    Text(String(format: "%.2f", timeline.time))
+                        .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                        .frame(width: 52, height: 18)
+                        .foregroundStyle(DialTheme.panelBackground)
+                        .background(DialTheme.textRoot, in: .rect(cornerRadius: 5))
+                        .offset(x: max(0, min(width - 52, x - 26)), y: 5)
+                }
+            }.padding(.leading, labelWidth).allowsHitTesting(false)
+        }
+        .background(TimelineWheel(viewport: $viewport).padding(.leading, labelWidth))
+    }
+
+    @ViewBuilder
+    private func clipRows(_ key: String, _ clip: DialClip, _ group: TimelineGroup) -> some View {
+        let title = group.id.isEmpty ? key : String(key.dropFirst(group.id.count + 1))
+        row(title, nested: false, grouped: !group.id.isEmpty) {
+            ClipBar(panelID: panelID, name: key, duration: timeline.duration, clip: clip,
+                    color: group.color, selected: editing == key,
+                    update: { update(key, $0) }, edit: {
+                if !clip.props.isEmpty, !expandedTracks.insert(key).inserted {
+                    expandedTracks.remove(key)
+                    if editing == key { editing = nil }
+                } else { editing = key }
+            }).focused($focusedClip, equals: key)
+        }
+        ForEach(expandedTracks.contains(key) ? clip.props.keys.sorted() : [], id: \.self) { property in
+            if let track = clip.props[property] {
+                row(property, nested: true, grouped: !group.id.isEmpty) {
+                    ClipBar(panelID: panelID, name: key + "." + property, duration: timeline.duration,
+                            clip: DialClip(at: clip.at + track.delay, transition: clip.transition, loop: clip.loop, steps: track.steps),
+                            color: group.color, selected: false, update: { edited in
+                        var next = clip
+                        next.props[property]?.delay = max(0, edited.at - clip.at)
+                        next.props[property]?.steps = edited.steps
+                        update(key, next)
+                    }, edit: { editing = key })
+                }
+            }
+        }
+    }
+
+    private func row(_ title: String, nested: Bool, grouped: Bool, @ViewBuilder bar: @escaping () -> some View) -> some View {
+        HStack(spacing: 0) {
+            Text(title).lineLimit(1)
+                .font(.system(size: compact || nested ? 12 : 13, weight: .medium))
+                .foregroundStyle(nested ? DialTheme.textMuted : DialTheme.textLabel)
+                .padding(.leading, nested ? 23 : (compact ? 6 : 12))
+                .padding(.trailing, compact ? 3 : 8)
+                .frame(width: labelWidth, alignment: .leading).help(title)
+            GeometryReader { proxy in
+                bar()
+                    .frame(width: proxy.size.width * viewport.scale)
+                    .offset(x: -proxy.size.width * viewport.offset)
+            }
+            .frame(height: 22).clipped().contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                if grouped { Rectangle().fill(DialTheme.rowLine).frame(width: 1) }
+            }
+        }
+        .frame(height: 30)
+        .dialRowSeparator()
+    }
+}
+
+struct TimelineGroup: Identifiable {
+    let id: String
+    let keys: [String]
+    let color: Color
+
+    static func make(from clips: [String: DialClip]) -> [Self] {
+        let groups = Dictionary(grouping: clips.keys) { key in
+            key.split(separator: ".").count > 1 ? String(key.prefix { $0 != "." }) : ""
+        }
+        // Web changes color after the second group heading. Ungrouped rows have no heading.
+        let firstHeading = groups[""] == nil ? 0 : 1
+        return groups.keys.sorted().enumerated().map { index, name in
+            Self(id: name, keys: (groups[name] ?? []).sorted(),
+                 color: index > firstHeading ? DialTheme.alternateClip : DialTheme.clip)
         }
     }
 }
@@ -237,6 +360,8 @@ private struct ClipBar: View {
     let name: String
     let duration: Double
     let clip: DialClip
+    let color: Color
+    let selected: Bool
     let update: (DialClip) -> Void
     let edit: () -> Void
     @State private var start: DialClip?
@@ -255,34 +380,49 @@ private struct ClipBar: View {
         let layout = TimelineStepLayout(clip: clip)
         GeometryReader { proxy in
             let pixels = max(1, proxy.size.width) / duration
-            let width = max(32, clip.length * pixels)
+            let width = max(14, clip.length * pixels)
             let index = selectedStep ?? 0
             let segment = layout.segments.indices.contains(index) ? layout.segments[index] : 0..<1
             let center = (segment.lowerBound + segment.upperBound) / 2
             if clip.loop, clip.props.isEmpty {
                 loopPreview(pixels: pixels)
             }
-            HStack(spacing: 3) {
-                Capsule().frame(width: 2, height: 14)
-                Text((clip.physicsTimed ? "~ " : "") + name).lineLimit(1)
-                Spacer(minLength: 0)
-                Capsule().frame(width: 2, height: 14)
-            }
-            .padding(.horizontal, 7).frame(width: width, height: 36)
-            .background(alignment: .leading) {
-                if !clip.steps.isEmpty && (presenting || focused) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.primary.opacity(presenting ? 0.2 : 0.1))
-                        .frame(width: width * (segment.upperBound - segment.lowerBound))
-                        .offset(x: width * segment.lowerBound)
+            RoundedRectangle(cornerRadius: 5)
+                .fill(color.opacity(clip.props.isEmpty ? 1 : 0.78))
+                .frame(width: width, height: 22)
+                .overlay(alignment: .leading) {
+                    if clip.steps.isEmpty {
+                        if width > 56 {
+                            durationText(clip.length, approximate: clip.physicsTimed && clip.props.isEmpty)
+                                .frame(width: width, alignment: .trailing)
+                        }
+                    } else {
+                        HStack(spacing: 0) {
+                            ForEach(clip.steps.indices, id: \.self) { i in
+                                let part = layout.segments[i]
+                                let span = width * (part.upperBound - part.lowerBound)
+                                Rectangle().fill(Color.black.opacity(i == index && (focused || presenting) ? 0.12 : 0))
+                                    .frame(width: span, height: 22)
+                                    .overlay(alignment: .trailing) {
+                                        if span > 52 {
+                                            durationText(clip.steps[i].length(inheriting: clip.transition))
+                                        }
+                                    }
+                            }
+                        }
+                    }
                 }
-            }
-            .background(.primary.opacity(0.14), in: .rect(cornerRadius: 7))
+                .clipShape(.rect(cornerRadius: 5))
+                .overlay {
+                    if selected || presenting || focused {
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(DialTheme.textRoot, lineWidth: 1.5)
+                    }
+                }
             .overlay(alignment: .leading) {
                 ForEach(clip.steps.indices.dropLast(), id: \.self) { i in
                     let boundary = layout.segments[i].upperBound * width
-                    Rectangle().fill(.primary.opacity(0.75)).frame(width: 2, height: 26)
-                        .frame(width: 18, height: 34).contentShape(Rectangle())
+                    Rectangle().fill(.black.opacity(0.25)).frame(width: 1.5, height: 22)
+                        .frame(width: 18, height: 22).contentShape(Rectangle())
                         .highPriorityGesture(
                             DragGesture(minimumDistance: 2).onChanged { drag in
                                 let old = start ?? clip
@@ -304,6 +444,8 @@ private struct ClipBar: View {
             .focusable()
             .focusEffectDisabled()
             .accessibilityLabel(name)
+            .accessibilityValue("\(Self.seconds(clip.at)) for \(Self.seconds(clip.length))")
+            .help("\(name) · \(Self.seconds(clip.at)) for \(Self.seconds(clip.length))")
             .onKeyPress(keys: [.return, .space]) { _ in
                 open(clip.steps.indices.contains(index) ? index : nil)
                 return .handled
@@ -332,10 +474,12 @@ private struct ClipBar: View {
                     var next = old
                     let x = drag.startLocation.x - old.at * factor
                     let delta = drag.translation.width / factor
-                    if !old.physicsTimed && x < 12 {
+                    let barWidth = max(14, old.length * factor)
+                    let edge = min(10, barWidth / 3)
+                    if !old.physicsTimed && x < edge {
                         next.at = max(0, min(old.at + old.length - 0.01, old.at + delta))
                         next.resize(to: old.at + old.length - next.at)
-                    } else if !old.physicsTimed && x > max(32, old.length * factor) - 12 {
+                    } else if !old.physicsTimed && x > barWidth - edge {
                         next.resize(to: old.length + delta)
                     } else {
                         next.at = max(0, old.at + delta)
@@ -347,7 +491,18 @@ private struct ClipBar: View {
                 }
             )
             .offset(x: clip.at * pixels)
-        }.coordinateSpace(name: name).frame(height: 36)
+        }.coordinateSpace(name: name).frame(height: 22)
+    }
+
+    private static func seconds(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...2))) + "s"
+    }
+
+    private func durationText(_ seconds: Double, approximate: Bool = false) -> some View {
+        Text((approximate ? "~" : "") + Self.seconds(seconds))
+            .font(.system(size: 10, weight: .medium)).monospacedDigit()
+            .foregroundStyle(DialTheme.clipLabel)
+            .lineLimit(1).padding(.horizontal, 8)
     }
 
     private func loopPreview(pixels: CGFloat) -> some View {
@@ -357,8 +512,8 @@ private struct ClipBar: View {
             var x = (clip.at + clip.length) * pixels
             // Merge subpixel repeats so drawing cost is bounded by the viewport.
             while x < size.width {
-                let rect = CGRect(x: x + 1, y: 2, width: max(1, period - 2), height: size.height - 4)
-                context.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(.primary.opacity(0.07)))
+                let rect = CGRect(x: x + 1, y: 0, width: max(1, period - 2), height: size.height)
+                context.fill(Path(roundedRect: rect, cornerRadius: 5), with: .color(DialTheme.alternateClip.opacity(0.18)))
                 x += max(2, period)
             }
         }.allowsHitTesting(false)
@@ -535,8 +690,10 @@ private struct DialTimelineScrubber: View {
     @Binding var viewport: TimelineViewport
     @State private var resume: Bool?
     @State private var initialZoom: TimelineViewport?
+    let overview: Bool
 
-    init(panelID: UUID, timeline: DialKitTimelineSnapshot, viewport: Binding<TimelineViewport> = .constant(.init())) {
+    init(panelID: UUID, timeline: DialKitTimelineSnapshot, viewport: Binding<TimelineViewport> = .constant(.init()), overview: Bool = false) {
+        self.overview = overview
         self.panelID = panelID
         self.timeline = timeline
         _viewport = viewport
@@ -549,30 +706,21 @@ private struct DialTimelineScrubber: View {
     var body: some View {
         GeometryReader { proxy in
             let width = max(1, proxy.size.width)
-            VStack(spacing: 0) {
-                Canvas { context, size in
-                    let count = max(1, Int(size.width / 64))
-                    let step = timeline.duration / Double(count)
-                    for i in 0...(count * 4) {
-                        let x = size.width * CGFloat(i) / CGFloat(count * 4)
-                        let major = i.isMultiple(of: 4)
-                        let tick = CGRect(x: x, y: major ? 14 : 18, width: 1, height: major ? 8 : 4)
-                        context.fill(Path(tick), with: .color(.secondary.opacity(major ? 0.6 : 0.3)))
-                        if major {
-                            let seconds = Double(i / 4) * step
-                            let label = String(format: "%.*fs", step >= 0.1 ? 2 : 3, seconds)
-                            context.draw(Text(label).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary),
-                                         at: CGPoint(x: x, y: 6),
-                                         anchor: i == 0 ? .leading : i == count * 4 ? .trailing : .center)
+            Group {
+                if overview {
+                    let progress = width * min(1, timeline.time / timeline.duration)
+                    Capsule().fill(DialTheme.quiet)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(DialTheme.textMuted.opacity(0.35)).frame(width: progress)
+                            Rectangle().fill(DialTheme.textRoot).frame(width: 2).offset(x: progress - 1)
                         }
-                    }
-                }.frame(height: 22)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.secondary.opacity(0.3)).frame(height: 4)
-                    Capsule().fill(.primary).frame(width: width * min(1, timeline.time / timeline.duration), height: 4)
-                    Circle().frame(width: 12).offset(x: (width - 12) * min(1, timeline.time / timeline.duration))
-                }.frame(height: 18)
-            }.frame(height: 40).contentShape(Rectangle())
+                        .clipShape(Capsule())
+                        .frame(height: 8)
+                } else {
+                    ruler
+                }
+            }
+                .frame(height: 28).contentShape(Rectangle())
                 .focusable()
                 .focusEffectDisabled()
                 .accessibilityLabel("Playhead")
@@ -587,14 +735,13 @@ private struct DialTimelineScrubber: View {
                     return .handled
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .named(panelID)).onChanged { drag in
-                        let visibleWidth = width / viewport.scale
-                        if initialZoom != nil || (resume == nil && NSEvent.modifierFlags.contains(.option)) {
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local).onChanged { drag in
+                        if !overview && (initialZoom != nil || (resume == nil && NSEvent.modifierFlags.contains(.option))) {
                             let original = initialZoom ?? viewport
                             initialZoom = original
                             var next = original
                             next.zoom(to: original.scale * pow(2, Double(drag.translation.width) / 100),
-                                      around: drag.startLocation.x / visibleWidth)
+                                      around: drag.startLocation.x / width)
                             viewport = next
                             return
                         }
@@ -603,14 +750,47 @@ private struct DialTimelineScrubber: View {
                             resume = timeline.isPlaying
                             send(.pause)
                         }
-                        let fraction = (viewport.offset + drag.location.x / visibleWidth) / viewport.scale
-                        send(.seek(fraction * timeline.duration))
+                        let fraction = (viewport.offset + drag.location.x / width) / viewport.scale
+                        send(.seek(min(1, max(0, fraction)) * timeline.duration))
                     }.onEnded { _ in
                         if resume == true { send(.play) }
                         resume = nil
                         initialZoom = nil
                     })
-        }.frame(height: 40)
+        }.frame(height: 28)
+    }
+
+    private var ruler: some View {
+        Canvas { context, size in
+            let pixels = size.width * viewport.scale / timeline.duration
+            guard pixels.isFinite, pixels > 0 else { return }
+            let steps: [Double] = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
+                                   1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
+            let target = 140 / pixels
+            let adaptive = steps.first { $0 >= target } ?? target
+            let step = viewport.scale < 1.5 && timeline.duration >= 1 ? max(1, adaptive) : adaptive
+            let spacing = step * pixels / 10
+            guard spacing.isFinite, spacing > 0 else { return }
+            let offset = size.width * viewport.offset
+            let first = Int(floor(offset / spacing))
+            let last = Int(ceil((offset + size.width) / spacing))
+            for index in first...last {
+                let x = CGFloat(index) * spacing - offset
+                let major = index.isMultiple(of: 10)
+                let medium = index.isMultiple(of: 5)
+                let height: CGFloat = major ? 22 : medium ? 16 : 8
+                let color = major ? DialTheme.textMuted : medium ? DialTheme.borderHover : DialTheme.border
+                context.fill(Path(CGRect(x: x, y: size.height - height, width: 1, height: height)), with: .color(color))
+                if major, x + 36 < size.width {
+                    let time = Double(index / 10) * step
+                    let label = step >= 1 && time < 86400
+                        ? String(format: "%02d:%02d", Int(time) / 60, Int(time) % 60)
+                        : String(format: "%.*fs", min(3, max(1, Int(ceil(-log10(step))))), time)
+                    context.draw(Text(label).font(.system(size: 10)).monospacedDigit().foregroundStyle(DialTheme.textMuted),
+                                 at: CGPoint(x: x + 4, y: 14), anchor: .leading)
+                }
+            }
+        }
     }
 
     private func seek(_ time: Double) {

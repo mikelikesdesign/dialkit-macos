@@ -15,6 +15,7 @@ struct SaveChangesButtons: View {
     @EnvironmentObject private var service: DialKitInspectorService
     let panel: DialKitPanelSnapshot
     var disabled = false
+    var inTimeline = false
 
     @State private var save: SaveFace = .idle
     @State private var copy: CopyFace = .idle
@@ -48,12 +49,12 @@ struct SaveChangesButtons: View {
     private var showsSave: Bool { panel.sourceSite != nil && service.saveSession != nil }
 
     var body: some View {
-        HStack(spacing: DialMetrics.rowGap) {
+        HStack(spacing: inTimeline ? 4 : DialMetrics.rowGap) {
             if showsSave {
                 saveButton
                 copyButton(wide: false)
             } else {
-                copyButton(wide: true)
+                copyButton(wide: !inTimeline)
             }
         }
         .animation(nil, value: showsSave)
@@ -75,44 +76,57 @@ struct SaveChangesButtons: View {
         Button {
             performSave()
         } label: {
-            Group {
-                if case .failed = save {
-                    // Like web, a failure swaps the whole face instead of morphing.
-                    HStack(spacing: DialMetrics.rowGap) {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
-                            .frame(width: 16, height: 16)
-                        Text(saveLabel)
-                            .font(.system(size: 13, weight: .medium))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                    .transition(.opacity)
-                } else {
-                    // The icon moves idle → saving → saved and the label morphs.
-                    HStack(spacing: DialMetrics.rowGap) {
+            if inTimeline {
+                Group {
+                    if saveFailed {
+                        Image(systemName: "xmark")
+                    } else {
                         DialAnimatedSaveIcon(state: saveIconState)
-                            .frame(width: 16, height: 16)
-                        DialMorphLabel(text: saveLabel, size: 13)
                     }
-                    .transition(.opacity)
-                }
+                }.frame(width: 16, height: 16).frame(width: 30)
+            } else {
+                saveFace
             }
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity)
-            .animation(.easeOut(duration: 0.18), value: saveFailed)
         }
-        .buttonStyle(VersionActionStyle(inverted: true))
+        .buttonStyle(VersionActionStyle(inverted: true, height: inTimeline ? 30 : DialMetrics.rowHeight))
         .disabled(disabled || saveDisabled)
         .accessibilityLabel("Save changes")
         .accessibilityValue(saveLabel == "Save changes" ? "" : saveLabel)
         .help(saveHint)
         .onChange(of: hasChanges) { _, changed in
-            // A new edit ends any result on show. A save itself clears the changes;
-            // that must not end the Saved face it just put up.
+            // A new edit clears feedback from the previous save.
             guard changed, save != .saving, save != .idle else { return }
             resetTask?.cancel()
             save = .idle
         }
+    }
+
+    private var saveFace: some View {
+        Group {
+            if case .failed = save {
+                // Like web, a failure swaps the whole face instead of morphing.
+                HStack(spacing: DialMetrics.rowGap) {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+                        .frame(width: 16, height: 16)
+                    Text(saveLabel)
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .transition(.opacity)
+            } else {
+                // The icon moves idle → saving → saved and the label morphs.
+                HStack(spacing: DialMetrics.rowGap) {
+                    DialAnimatedSaveIcon(state: saveIconState)
+                        .frame(width: 16, height: 16)
+                    DialMorphLabel(text: saveLabel, size: 13)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.18), value: saveFailed)
     }
 
     private var saveIconState: DialSaveIconState {
@@ -265,10 +279,11 @@ struct SaveChangesButtons: View {
             .labelStyle(.titleAndIcon)
             .font(.system(size: 13, weight: .medium))
             .frame(maxWidth: wide ? .infinity : nil)
-            .frame(width: wide ? nil : DialMetrics.rowHeight)
+            .frame(width: wide ? nil : (inTimeline ? 30 : DialMetrics.rowHeight))
             .animation(.easeOut(duration: 0.18), value: copy)
         }
-        .buttonStyle(VersionActionStyle(inverted: wide || offering))
+        .buttonStyle(VersionActionStyle(inverted: wide || offering || (inTimeline && !showsSave),
+                                        height: inTimeline ? 30 : DialMetrics.rowHeight))
         .disabled(disabled || copying)
         .accessibilityLabel(copyAccessibilityLabel)
         .help(copyAccessibilityLabel)
