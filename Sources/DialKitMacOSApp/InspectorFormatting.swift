@@ -10,13 +10,25 @@ func formatted(_ value: Double, step: Double, unit: String?) -> String {
     DialNumber.format(value, step: step) + (unit ?? "")
 }
 
+/// Progress uses thousandths in the model and tenths of a percent in the slider.
+/// Convert through whole ticks so 0.979 never displays as 97.89999999999999%.
+enum DialProgressScale {
+    static func percent(_ fraction: Double) -> Double {
+        (fraction * 1_000).rounded() / 10
+    }
+
+    static func fraction(_ percent: Double) -> Double {
+        (percent * 10).rounded() / 1_000
+    }
+}
+
 /// Return a validated value or the current value so invalid drafts visibly revert
 /// on both Return and focus loss.
 enum InspectorDraft {
     static func color(_ draft: String, fallback: String) -> String {
         var normalized = draft.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if !normalized.hasPrefix("#") { normalized = "#" + normalized }
-        let pattern = "^#([0-9A-F]{3}|[0-9A-F]{6}|[0-9A-F]{8})$"
+        let pattern = "^#([0-9A-F]{3,4}|[0-9A-F]{6}|[0-9A-F]{8})$"
         return normalized.range(of: pattern, options: .regularExpression) != nil
             ? normalized : fallback.uppercased()
     }
@@ -61,7 +73,12 @@ private func copyValues(for controls: [DialKitControlSnapshot]) -> [String: Any]
             values[control.path] = copyJSON(value)
         case let .transition(value):
             values[control.path] = copyJSON(value)
-        case .action:
+        case let .range(_, v), let .vector(_, _, v): values[control.path] = v
+        case let .angle(_, v), let .progress(_, _, v): values[control.path] = v
+        case let .integer(_, _, v): values[control.path] = v
+        case let .pad(_, _, _, v): values[control.path] = [v.x, v.y]
+        case let .anchor(v), let .path(_, v), let .image(_, v): values[control.path] = v
+        case .monitor, .action:
             break
         }
     }

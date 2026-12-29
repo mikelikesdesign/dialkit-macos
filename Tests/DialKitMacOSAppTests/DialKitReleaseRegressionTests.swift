@@ -104,7 +104,7 @@ final class DialKitReleaseRegressionTests: XCTestCase {
         let service = DialKitInspectorService(port: nil)
         try await waitUntil { service.listeningPort != nil }
         let port = try XCTUnwrap(service.listeningPort)
-        let peer = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        let peer = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: try DialKitSessionKey(port: port).parameters())
         defer { peer.cancel() }
         peer.start(queue: DispatchQueue(label: "Oversized peer"))
         try await waitUntil { service.status == "Connected" }

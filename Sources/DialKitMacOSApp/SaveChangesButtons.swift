@@ -4,7 +4,7 @@ import DialkitmacOSProtocol
 import DialkitmacOSSourceSave
 
 /// The panel's Save changes and Copy parameters buttons, matching dialkit-ios and DialKit web:
-/// - When the app says where the panel is declared: a wide, filled **Save changes** and a
+/// - With an authorized Debug session and a source location: a wide, filled **Save changes** and a
 ///   square, icon-only, quiet **Copy parameters**.
 /// - Otherwise (an older agent, or a release build): **Copy parameters** fills the row on its own.
 ///
@@ -45,10 +45,10 @@ struct SaveChangesButtons: View {
         case offer(keys: Set<String>?, count: Int)
     }
 
-    private var showsSave: Bool { panel.sourceSite != nil }
+    private var showsSave: Bool { panel.sourceSite != nil && service.saveSession != nil }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DialMetrics.rowGap) {
             if showsSave {
                 saveButton
                 copyButton(wide: false)
@@ -78,21 +78,21 @@ struct SaveChangesButtons: View {
             Group {
                 if case .failed = save {
                     // Like web, a failure swaps the whole face instead of morphing.
-                    HStack(spacing: 6) {
+                    HStack(spacing: DialMetrics.rowGap) {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
                             .frame(width: 16, height: 16)
                         Text(saveLabel)
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .monospacedDigit()
                             .lineLimit(1)
                     }
                     .transition(.opacity)
                 } else {
                     // The icon moves idle → saving → saved and the label morphs.
-                    HStack(spacing: 6) {
+                    HStack(spacing: DialMetrics.rowGap) {
                         DialAnimatedSaveIcon(state: saveIconState)
                             .frame(width: 16, height: 16)
-                        DialMorphLabel(text: saveLabel, size: 14)
+                        DialMorphLabel(text: saveLabel, size: 13)
                     }
                     .transition(.opacity)
                 }
@@ -152,11 +152,8 @@ struct SaveChangesButtons: View {
 
     private func performSave() {
         guard save != .saving, hasChanges, let site = panel.sourceSite else { return }
-        guard let root = SourceSaveFolders.projectRoot(for: site.file) else {
-            let detail = "Couldn't find the project that holds \(URL(fileURLWithPath: site.file).lastPathComponent) (no .xcodeproj, Package.swift or git folder above it)."
-            showSave(.failed(detail: detail), for: Self.feedbackLong)
-            service.note("Save changes: \(detail)")
-            offerCopy(keys: nil, count: 0)
+        guard let session = service.saveSession, session.isCurrent else {
+            service.note("Save access expired. You can still copy parameters.")
             return
         }
 
@@ -167,11 +164,11 @@ struct SaveChangesButtons: View {
         Task { @MainActor in
             let outcome: Result<(edits: [DialKitSourceEdit], result: SourceSaver.Outcome), Error>
             do {
-                let edits = try await service.requestSourceEdits(panelID: panelID)
+                let edits = try await service.requestSourceEdits(panelID: panelID, site: site, session: session)
                 let request = SourceSaveRequest(file: site.file, line: site.line, type: site.modelType, edits: edits)
                 // Parsing can take a moment in a large project; keep the UI responsive.
                 let result = await Task.detached(priority: .userInitiated) {
-                    SourceSaver(root: root).apply(request)
+                    session.apply(request)
                 }.value
                 outcome = .success((edits, result))
             } catch {
@@ -180,12 +177,13 @@ struct SaveChangesButtons: View {
             // "Saving…" shows for at least as long as on web, however quick the write was.
             let elapsed = ContinuousClock.now - started
             if elapsed < Self.saveMinimum { try? await Task.sleep(for: Self.saveMinimum - elapsed) }
-            finishSave(outcome, panelID: panelID, root: root)
+            guard service.saveSession === session else { save = .idle; return }
+            finishSave(outcome, panelID: panelID, session: session)
         }
     }
 
     private func finishSave(_ outcome: Result<(edits: [DialKitSourceEdit], result: SourceSaver.Outcome), Error>,
-                            panelID: UUID, root: URL) {
+                            panelID: UUID, session: SourceSaveSession) {
         let edits: [DialKitSourceEdit]
         let result: SourceSaver.Outcome
         switch outcome {
@@ -206,7 +204,7 @@ struct SaveChangesButtons: View {
             return
         }
         if result.outsideProject {
-            let detail = "The panel's file isn't a Swift file inside \(root.path)."
+            let detail = "The panel is outside the authorized Swift source folders or access has expired."
             showSave(.failed(detail: "Nothing could be saved: \(detail)"), for: Self.feedbackLong)
             service.note("Save changes: \(detail)")
             offerCopy(keys: nil, count: edits.count)
@@ -214,11 +212,7 @@ struct SaveChangesButtons: View {
         }
 
         let results = result.results
-        let savedKeys = Set(edits.map(\.key)).filter { key in
-            let forKey = results.filter { $0.key == key }
-            return !forKey.isEmpty && forKey.allSatisfy(\.saved)
-        }
-        service.markSourceSaved(panelID: panelID, edits: edits.filter { savedKeys.contains($0.key) })
+        service.markSourceSaved(panelID: panelID, edits: result.savedEdits(from: edits), session: session)
 
         let written = results.filter(\.saved).count
         let skipped = results.filter { !$0.saved }
@@ -269,9 +263,9 @@ struct SaveChangesButtons: View {
                 CopyParametersIcon(copied: copied)
             }
             .labelStyle(.titleAndIcon)
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: 13, weight: .medium))
             .frame(maxWidth: wide ? .infinity : nil)
-            .frame(width: wide ? nil : 32)
+            .frame(width: wide ? nil : DialMetrics.rowHeight)
             .animation(.easeOut(duration: 0.18), value: copy)
         }
         .buttonStyle(VersionActionStyle(inverted: wide || offering))

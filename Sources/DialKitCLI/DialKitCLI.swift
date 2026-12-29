@@ -16,6 +16,10 @@ enum DialKitCLI {
         switch command {
         case "run":
             runInspector(arguments: Array(arguments.dropFirst()))
+        case "uninstall-save":
+            do { print(try SaveInstallation().revoke(Array(arguments.dropFirst()))) }
+            catch { fputs("\(error.localizedDescription)\n", stderr); exit(EX_USAGE) }
+            exit(EXIT_SUCCESS)
         case "install":
             install(arguments: Array(arguments.dropFirst()))
         case "-h", "--help", "help":
@@ -58,6 +62,10 @@ enum DialKitCLI {
         do {
             let options = try InstallOptions(arguments: arguments)
             try validateInstallOptions(options)
+            if options.enableSave {
+                let result = try SaveInstallation().enable(options)
+                return result + "\n\n" + installGuide(for: options)
+            }
             return installGuide(for: options)
         } catch InstallRequest.help {
             return installHelp
@@ -133,7 +141,7 @@ enum DialKitCLI {
 
         swift run dialkit run
 
-        This command does not mutate the Xcode project yet. It validates the target and prints the package-only wiring so release builds stay clean.
+        \(options.enableSave ? "The Debug save phase is installed. Local credentials stay out of version control." : "No project changes made. Add --enable-save to configure Debug source writes.")
         """
     }
 
@@ -157,14 +165,15 @@ enum DialKitCLI {
 
     Commands:
       run       Build and run the standalone macOS inspector with SwiftPM.
-      install   Validate an Xcode project target and print the debug-only agent wiring.
+      install   Validate the target and print agent wiring. Add --enable-save to authorize source writes.
+      uninstall-save --project MyApp.xcodeproj   Revoke this checkout's grants.
 
     No separate Dialkit macOS.app download is required.
     """
 
     static let installHelp = """
     Usage:
-      swift run dialkit install --project MyApp.xcodeproj --target MyApp [--app-name "My App"]
+      swift run dialkit install --project MyApp.xcodeproj --target MyApp [--app-name "My App"] [--enable-save [--source-root PATH] ...]
     """
 }
 
@@ -194,6 +203,8 @@ struct InstallOptions {
     let projectPath: String
     let targetName: String
     let appName: String?
+    private(set) var enableSave = false
+    private(set) var sourceRoots: [String] = []
 
     init(arguments: [String]) throws {
         var projectPath: String?
@@ -208,6 +219,13 @@ struct InstallOptions {
                 projectPath = try Self.value(after: argument, in: arguments, index: &index)
             case "--target":
                 targetName = try Self.value(after: argument, in: arguments, index: &index)
+            case "--enable-save":
+                enableSave = true
+                index += 1
+            case "--source-root":
+                let path = try Self.value(after: argument, in: arguments, index: &index)
+                guard !path.isEmpty, !path.hasPrefix("--") else { throw CLIError("Missing source root") }
+                sourceRoots.append(path)
             case "--app-name":
                 appName = try Self.value(after: argument, in: arguments, index: &index)
             case "-h", "--help":
@@ -225,6 +243,7 @@ struct InstallOptions {
             throw CLIError("Missing required option: --target")
         }
 
+        guard enableSave || sourceRoots.isEmpty else { throw CLIError("--source-root requires --enable-save") }
         self.projectPath = projectPath
         self.targetName = targetName
         self.appName = appName
@@ -241,7 +260,7 @@ struct InstallOptions {
     }
 }
 
-private struct CLIError: LocalizedError {
+struct CLIError: LocalizedError {
     let message: String
 
     init(_ message: String) {

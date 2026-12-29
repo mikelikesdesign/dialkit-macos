@@ -88,7 +88,7 @@ final class DialKitSourceSaveTests: XCTestCase {
         let state = DialPanelState(name: "Card", initial: Model(), controls: [])
         state.newVersion()
         state.values.radius = 18
-        let edits = state.sourceEdits()
+        let edits = state.sourceEdits().map(\.withoutImageData)
         state.clearActivePreset()
         state.values.radius = 32
         state.markSourceSaved(edits)

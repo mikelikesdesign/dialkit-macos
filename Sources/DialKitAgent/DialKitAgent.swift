@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Network
+import OSLog
 import DialkitmacOSCore
 import DialkitmacOSProtocol
 
@@ -10,7 +11,11 @@ public final class DialKitAgent {
 
     private let queue = DispatchQueue(label: "DialKitAgent.network")
     private var connection: NWConnection?
+    private var authenticated = false
+    private var reportedCredentialError = false
+    private var handshakeTimeout: Task<Void, Never>?
     private var receiveBuffer = Data()
+    private var upload: (panel: UUID, path: String, transfer: DialKitCopyTransfer)?
     private var storeCancellable: AnyCancellable?
     private var reconnectTask: Task<Void, Never>?
     /// Override to capture a specific view in a multi-window app. Return JPEG or PNG data.
@@ -24,6 +29,8 @@ public final class DialKitAgent {
     private var host = DialKitConnectionDefaults.host
     private var port = DialKitConnectionDefaults.port
     private var isRunning = false
+    private let saveCredential: DialKitSaveCredential?
+    private var saveChallenge: UUID?
     private let previewAppID: String?
     // Explicit starts identify a new activation; automatic retries retain it.
     private var previewSession: DialKitPreviewSession?
@@ -34,7 +41,12 @@ public final class DialKitAgent {
             : nil)
     }
 
-    init(previewAppID: String?) {
+    init(previewAppID: String?, saveCredential: DialKitSaveCredential? = .bundled()) {
+        #if DEBUG
+        self.saveCredential = saveCredential
+        #else
+        self.saveCredential = nil
+        #endif
         self.previewAppID = previewAppID
     }
 
@@ -43,6 +55,14 @@ public final class DialKitAgent {
         host: String = DialKitConnectionDefaults.host,
         port: UInt16 = DialKitConnectionDefaults.port
     ) {
+        #if DEBUG && (os(macOS) || targetEnvironment(simulator))
+        // Normalize loopback aliases to the inspector's numeric endpoint. Never
+        // resolve an arbitrary hostname or keep a previous session on bad input.
+        guard [DialKitConnectionDefaults.host, "localhost", "::1", "[::1]"].contains(host.lowercased()), port != 0 else {
+            stop()
+            return
+        }
+        let host = DialKitConnectionDefaults.host
         let resolvedAppName = appName ?? Self.defaultAppName
         if let previewAppID {
             // Resuming a canvas may reuse a process superseded by a different
@@ -77,10 +97,12 @@ public final class DialKitAgent {
             }
 
         connect()
+        #endif
     }
 
     public func stop() {
         isRunning = false
+        reportedCredentialError = false
         retireConnection()
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -88,7 +110,12 @@ public final class DialKitAgent {
     }
 
     private func retireConnection() {
+        authenticated = false
+        handshakeTimeout?.cancel()
+        handshakeTimeout = nil
+        saveChallenge = nil
         closeVersionOverview()
+        upload = nil
         // A new connection must never inherit this connection's operation queue.
         versionTask?.cancel()
         versionTask = nil
@@ -106,12 +133,14 @@ public final class DialKitAgent {
     }
 
     private func sendSnapshot(acknowledging editID: UUID?) {
+        guard authenticated else { return }
         if let overview {
             if let panel = DialStore.shared.panels.first(where: { $0.id == overview.panelID }) { overview.refresh(panel) }
             else { closeVersionOverview() }
         }
         var snapshot = DialStore.shared.remoteSnapshot(appName: appName)
         snapshot.previewSession = previewSession
+        snapshot.saveCredentialID = saveCredential?.id
         snapshot.acknowledgedEditID = editID
         send(.snapshot(snapshot))
     }
@@ -134,8 +163,29 @@ public final class DialKitAgent {
         // callbacks are ignored by the identity checks below.
         retireConnection()
 
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        // Reread on every attempt, including when the inspector starts second.
+        let key: DialKitSessionKey
+        do {
+            key = try DialKitSessionKey(port: port)
+            reportedCredentialError = false
+        } catch {
+            if !reportedCredentialError, (error as? POSIXError)?.code != .ENOENT {
+                reportedCredentialError = true
+                Logger(subsystem: "dev.dialkit", category: "Agent").error(
+                    "DialKit cannot access a valid local session key. Check App Sandbox permissions and restart the inspector."
+                )
+            }
+            scheduleReconnect()
+            return
+        }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: key.parameters())
         self.connection = connection
+        handshakeTimeout = Task { @MainActor [weak self, weak connection] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self, let connection, self.connection === connection, !self.authenticated else { return }
+            self.retireConnection()
+            self.scheduleReconnect()
+        }
 
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             Task { @MainActor [weak self, weak connection] in
@@ -144,7 +194,6 @@ public final class DialKitAgent {
             }
         }
 
-        receive(on: connection)
         connection.start(queue: queue)
     }
 
@@ -156,8 +205,18 @@ public final class DialKitAgent {
 
         switch state {
         case .ready:
+            guard DialKitSessionKey.authenticated(connection) else {
+                retireConnection()
+                scheduleReconnect()
+                return
+            }
+            handshakeTimeout?.cancel()
+            handshakeTimeout = nil
+            authenticated = true
+            receive(on: connection)
             var snapshot = DialStore.shared.remoteSnapshot(appName: appName)
             snapshot.previewSession = previewSession
+            snapshot.saveCredentialID = saveCredential?.id
             send(.hello(snapshot))
         case .waiting, .failed, .cancelled:
             // A refused connection can remain waiting forever, even after the
@@ -221,9 +280,17 @@ public final class DialKitAgent {
 
     private func handle(_ message: DialKitInspectorMessage) {
         switch message {
+        case let .saveChallenge(nonce):
+            guard let saveCredential, host == DialKitConnectionDefaults.host else { return }
+            saveChallenge = nonce
+            send(.saveProof(saveCredential.proof(nonce)))
         case .requestSnapshot:
             sendSnapshot()
-        case .setControlValue, .setMotionComponent, .triggerAction, .renameVersion, .requestCopyInstruction,
+        case let .requestSample(id, path):
+            if let value = DialStore.shared.panels.first(where: { $0.id == id })?.sample(path: path) {
+                send(.sample(panelID: id, path: path, value: value))
+            }
+        case .panelCommand, .imageChunk, .setControlValue, .setMotionComponent, .triggerAction, .renameVersion, .requestCopyInstruction,
              .requestKeyedCopyInstruction, .requestSourceEdits, .markSourceSaved:
             // Preserve wire order across delayed captures and version changes.
             let previous = versionTask
@@ -248,6 +315,26 @@ public final class DialKitAgent {
 
     private func applyMutation(_ message: DialKitInspectorMessage) {
         switch message {
+        case let .panelCommand(id, command):
+            DialStore.shared.panels.first { $0.id == id }?.perform(command)
+            sendSnapshot()
+        case let .imageChunk(id, path, index, data, isLast):
+            if index == 0 { upload = (id, path, DialKitCopyTransfer()) }
+            guard upload?.panel == id, upload?.path == path else { return }
+            do {
+                if let url = try upload?.transfer.append(index: index, chunk: data, isLast: isLast) {
+                    upload = nil
+                    guard url.hasPrefix("data:image/"), url.utf8.count <= 14_000_000 else { return }
+                    // Only an image control can receive a large data URL.
+                    if let panel = DialStore.shared.panels.first(where: { $0.id == id }) {
+                        panel.setUploadedImage(path: path, url: url)
+                        sendSnapshot()
+                    }
+                }
+            } catch {
+                upload = nil
+                sendLog("Image transfer failed.")
+            }
         case let .setControlValue(panelID, path, value, editID):
             _ = DialStore.shared.setRemoteControlValue(panelID: panelID, path: path, value: value)
             sendSnapshot(acknowledging: editID)
@@ -270,7 +357,15 @@ public final class DialKitAgent {
                 send(.sourceEditsFailed(requestID: requestID, reason: "The panel is no longer available."))
                 return
             }
-            let reply = DialKitAgentMessage.sourceEdits(requestID: requestID, edits: panel.sourceEdits)
+            guard let saveCredential, let saveChallenge, let site = panel.sourceSite,
+                  let payload = try? JSONEncoder().encode(DialKitSavePayload(
+                    requestID: requestID, panelID: panelID, site: site,
+                    edits: panel.sourceEdits.map { $0.withoutImageData })) else {
+                send(.sourceEditsFailed(requestID: requestID, reason: "Source saving is unavailable."))
+                return
+            }
+            let reply = DialKitAgentMessage.signedSourceEdits(
+                payload: payload, proof: saveCredential.proof(saveChallenge, payload: payload))
             guard (try? DialKitWireCodec.encode(reply)) != nil else {
                 send(.sourceEditsFailed(requestID: requestID, reason: "The changed values are too large to send."))
                 return
@@ -440,7 +535,7 @@ public final class DialKitAgent {
     }
 
     private func send(_ message: DialKitAgentMessage) {
-        guard let connection else {
+        guard authenticated, let connection else {
             return
         }
 
@@ -454,8 +549,9 @@ public final class DialKitAgent {
                 }
                 if case .hello = message { outgoing = .hello(cleaned.snapshot) }
                 else { outgoing = .snapshot(cleaned.snapshot) }
-            case .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
-                 .copyInstructionChunk, .copyInstructionFailed, .sourceEdits, .sourceEditsFailed: outgoing = message
+            case .sample, .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
+                 .copyInstructionChunk, .copyInstructionFailed, .sourceEdits, .sourceEditsFailed,
+                 .saveProof, .signedSourceEdits: outgoing = message
             }
             let data = try DialKitWireCodec.encode(outgoing)
             connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in
@@ -472,7 +568,7 @@ public final class DialKitAgent {
     }
 
     private func sendLog(_ text: String) {
-        guard let connection else {
+        guard authenticated, let connection else {
             return
         }
 

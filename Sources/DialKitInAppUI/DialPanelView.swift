@@ -1474,6 +1474,8 @@ private struct DialPanelControlsView: View {
         measurement: Bool
     ) -> AnyView {
         switch control.kind {
+        case .range, .angle, .vector, .anchor, .integer, .progress, .pad, .path, .image, .monitor:
+            return AnyView(Text("\(control.label) · Edit in the Mac inspector").foregroundStyle(.secondary))
         case let .slider(slider):
             return AnyView(DialSliderRow(title: control.label, slider: slider))
         case let .toggle(toggle):

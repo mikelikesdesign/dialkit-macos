@@ -8,7 +8,6 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "dialkit-demo", targets: ["DialKitDemo"]),
         .library(
             name: "DialkitmacOS",
             targets: ["DialkitmacOS"]
@@ -46,7 +45,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "DialkitmacOSVersionUI", path: "Sources/DialKitVersionUI"),
-        .executableTarget(name: "DialKitDemo", dependencies: ["DialkitmacOS", "DialkitmacOSAgent"], path: "Examples/DialKitDemo/DialKitDemo"),
         .target(
             name: "DialkitmacOSProtocol",
             path: "Sources/DialKitProtocol"
@@ -74,6 +72,7 @@ let package = Package(
         .target(
             name: "DialkitmacOSSourceSave",
             dependencies: [
+                "DialkitmacOSCore",
                 "DialkitmacOSProtocol",
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax")
@@ -82,12 +81,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "DialkitmacOSApp",
-            dependencies: ["DialkitmacOSProtocol", "DialkitmacOSVersionUI", "DialkitmacOSSourceSave"],
+            dependencies: ["DialkitmacOS", "DialkitmacOSProtocol", "DialkitmacOSVersionUI", "DialkitmacOSSourceSave"],
             path: "Sources/DialKitMacOSApp",
             resources: [.copy("Resources/AppIcon.icns")]
         ),
         .executableTarget(
             name: "DialkitmacOSCLI",
+            dependencies: ["DialkitmacOSProtocol"],
             path: "Sources/DialKitCLI"
         ),
         .testTarget(
@@ -107,7 +107,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DialkitmacOSAppTests",
-            dependencies: ["DialkitmacOSApp", "DialkitmacOSAgent", "DialkitmacOSCore", "DialkitmacOSProtocol"],
+            dependencies: ["DialkitmacOSApp", "DialkitmacOSAgent", "DialkitmacOSCore", "DialkitmacOSProtocol", "DialkitmacOSSourceSave"],
             path: "Tests/DialKitMacOSAppTests"
         ),
         .testTarget(
@@ -122,7 +122,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DialkitmacOSCLITests",
-            dependencies: ["DialkitmacOSCLI"],
+            dependencies: ["DialkitmacOSCLI", "DialkitmacOSProtocol"],
             path: "Tests/DialKitCLITests"
         )
     ]

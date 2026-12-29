@@ -4,6 +4,13 @@ import DialkitmacOSProtocol
 
 public final class DialPanelState<Model: Codable & Equatable>: ObservableObject, Identifiable {
     public let id: UUID
+    public let shortcuts: [String: String]
+    public let shortcutOptions: [String: DialShortcut]
+    @Published public private(set) var isOpen: Bool
+
+    public func setOpen(_ open: Bool) {
+        if isOpen != open { isOpen = open }
+    }
 
     @Published public var name: String
     @DialPanelValues public var values: Model
@@ -15,7 +22,44 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     @Published public private(set) var baseVersionName = "V1"
     private var versionThumbnails: [String: Data] = [:]
     private let persistenceKey: String?
+    private let persistPresets: Bool
+    private let storage: UserDefaults
 
+    @Published package private(set) var pathCanvases: [String: DialPathTool] = [:]
+    private var canvasOwners: [String: Set<UUID>] = [:]
+
+    package func registerCanvas(_ owner: UUID, for path: String) {
+        canvasOwners[path, default: []].insert(owner)
+        if pathCanvases[path] == nil { pathCanvases[path] = .off }
+    }
+
+    package func unregisterCanvas(_ owner: UUID, for path: String) {
+        canvasOwners[path]?.remove(owner)
+        if canvasOwners[path]?.isEmpty == true {
+            canvasOwners[path] = nil
+            pathCanvases[path] = nil
+        }
+    }
+
+    package func setPathTool(_ tool: DialPathTool, for path: String) {
+        guard pathCanvases[path] != nil, tool == .off || !lockedPaths.contains(path) else { return }
+        pathCanvases = pathCanvases.mapValues { _ in .off }
+        pathCanvases[path] = tool
+    }
+
+    package func pathControl(_ path: String) -> (CGSize, DialBinding<String>)? {
+        func find(_ controls: [DialResolvedControl]) -> (CGSize, DialBinding<String>)? {
+            for control in controls {
+                if control.path == path, case let .path(size, binding) = control.kind { return (size, binding) }
+                if case let .group(group) = control.kind, let match = find(group.children) { return match }
+            }
+            return nil
+        }
+        return find(resolvedControls())
+    }
+
+    @Published public private(set) var lockedPaths = Set<String>()
+    var controlDefaults: Model { sourceDefaults }
     private var selectedSnapshot: Model?
     private var selectedThumbnail: Data?
     private var baseValues: Model
@@ -41,11 +85,18 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         initial: Model,
         controls: [DialControl<Model>],
         persistKey: String? = nil,
+        persistPresets: Bool = true,
+        storage: UserDefaults = .standard,
+        shortcuts: [String: String] = [:],
+        shortcutOptions: [String: DialShortcut] = [:],
+        defaultCollapsed: Bool = false,
         onAction: ((String) -> Void)? = nil,
         sourceFile: String = #filePath,
         sourceLine: Int = #line
     ) {
         self.init(id: id, name: name, initial: initial, controls: controls, persistKey: persistKey,
+                  persistPresets: persistPresets, storage: storage,
+                  shortcuts: shortcuts, shortcutOptions: shortcutOptions, defaultCollapsed: defaultCollapsed,
                   onAction: onAction, sourceSite: (sourceFile, sourceLine))
     }
     #else
@@ -55,11 +106,18 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         initial: Model,
         controls: [DialControl<Model>],
         persistKey: String? = nil,
+        persistPresets: Bool = true,
+        storage: UserDefaults = .standard,
+        shortcuts: [String: String] = [:],
+        shortcutOptions: [String: DialShortcut] = [:],
+        defaultCollapsed: Bool = false,
         onAction: ((String) -> Void)? = nil,
         sourceFile: String = #fileID,
         sourceLine: Int = #line
     ) {
         self.init(id: id, name: name, initial: initial, controls: controls, persistKey: persistKey,
+                  persistPresets: persistPresets, storage: storage,
+                  shortcuts: shortcuts, shortcutOptions: shortcutOptions, defaultCollapsed: defaultCollapsed,
                   onAction: onAction, sourceSite: (sourceFile, sourceLine))
     }
     #endif
@@ -70,12 +128,22 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         initial: Model,
         controls: [DialControl<Model>],
         persistKey: String?,
+        persistPresets: Bool,
+        storage: UserDefaults,
+        shortcuts: [String: String],
+        shortcutOptions: [String: DialShortcut],
+        defaultCollapsed: Bool,
         onAction: ((String) -> Void)?,
         sourceSite: (file: String, line: Int)
     ) {
         self.id = id
+        self.shortcuts = shortcuts
+        self.shortcutOptions = shortcutOptions
+        self.isOpen = !defaultCollapsed
         self.sourceFile = sourceSite.file
         self.sourceLine = sourceSite.line
+        self.persistPresets = persistPresets
+        self.storage = storage
         self.persistenceKey = persistKey.map { "dialkit.versions.\($0)" }
         self.name = name
         self.controls = controls
@@ -123,49 +191,68 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     ) {
         objectWillChange.send()
 
-        let fallbackSeed = dialCopyModel(initial ?? baseValues)
-        var normalizedFallback = dialCopyModel(fallbackSeed)
-        for control in controls {
-            control.node.normalize(current: &normalizedFallback, fallback: fallbackSeed)
+        // Inferred bounds come from the declared or saved defaults. The base
+        // version is editable and must never set the bounds for other versions.
+        var defaults = sourceDefaults
+        var oldDefaults: Model?
+        if let initial {
+            var normalized = dialCopyModel(initial)
+            for (_, field) in controls.flatMap({ $0.node.fields() }) {
+                // Invalid replacement motion configs retain the last valid definition.
+                field.normalize(&normalized, field.validateAssignment ? codeInitial : initial)
+            }
+            // A repeat configure (e.g. onAppear) must preserve saves since launch.
+            if normalized != codeInitial {
+                oldDefaults = sourceDefaults
+                defaults = normalized
+            }
         }
 
-        var nextValues = dialCopyModel(values)
-        for control in controls {
-            control.node.normalize(current: &nextValues, fallback: normalizedFallback)
+        func updated(_ model: Model) -> Model {
+            reconciled(model, previous: oldDefaults, defaults: defaults, controls: controls)
         }
-
-        var nextBase = dialCopyModel(baseValues)
-        for control in controls {
-            control.node.normalize(current: &nextBase, fallback: normalizedFallback)
-        }
-
+        let nextValues = updated(values)
+        let nextBase = updated(baseValues)
         var nextPresets = presets
         for index in nextPresets.indices {
-            var candidate = dialCopyModel(nextPresets[index].values)
-            for control in controls {
-                control.node.normalize(current: &candidate, fallback: normalizedFallback)
-            }
-            nextPresets[index].values = candidate
+            nextPresets[index].values = updated(nextPresets[index].values)
         }
+        selectedSnapshot = selectedSnapshot.map(updated)
 
         self.controls = controls
         self.baseValues = nextBase
-        // Re-running configure with the same code value (e.g. from onAppear) must not forget
-        // values saved since launch; only a different initial value from code replaces them.
-        if initial != nil, normalizedFallback != codeInitial {
-            self.sourceDefaults = dialCopyModel(normalizedFallback)
-            self.codeInitial = dialCopyModel(normalizedFallback)
+        if oldDefaults != nil {
+            self.sourceDefaults = dialCopyModel(defaults)
+            self.codeInitial = dialCopyModel(defaults)
         }
         self.presets = nextPresets
         if let name {
             self.name = name
         }
         applyInternalValueChange(nextValues)
-        if var previous = selectedSnapshot {
-            for control in controls { control.node.normalize(current: &previous, fallback: normalizedFallback) }
-            selectedSnapshot = previous
-        }
         persistVersions()
+    }
+
+    // Compare the original values before clamping. A tighter range can make
+    // a tuned value look like the old default.
+    private func reconciled(_ model: Model, previous: Model?, defaults: Model,
+                            controls: [DialControl<Model>]) -> Model {
+        var result = dialCopyModel(model)
+        for (_, field) in controls.flatMap({ $0.node.fields() }) {
+            if let previous, field.matches(previous)(model) {
+                field.reset(&result, defaults, [])
+            }
+            field.normalize(&result, defaults)
+        }
+        if let clips = model as? [String: DialClip], let prior = previous as? [String: DialClip],
+           let fresh = defaults as? [String: DialClip] {
+            var merged = fresh
+            for (key, clip) in clips where fresh[key] != nil && prior[key] != clip {
+                merged[key] = clip
+            }
+            return merged as? Model ?? result
+        }
+        return result
     }
 
     public var hasEdits: Bool { selectedSnapshot.map { $0 != values } ?? false }
@@ -285,31 +372,50 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         // Older archives only stored the live values. Preserve the pre-edit
         // values as well so a draft can still be forked after relaunch.
         var selectedSnapshot: Model?
+        var defaults: Model?
+        // A save may precede recompilation. Preserve both baselines until
+        // the build catches up, even if the old binary is launched again.
+        var savedDefaults: Model?
     }
 
     private func persistVersions() {
         guard let persistenceKey else { return }
-        let archive = VersionsArchive(base: baseValues, presets: presets,
-                                      activeID: activePresetID, baseName: baseVersionName,
-                                      selectedSnapshot: hasEdits ? selectedSnapshot : nil)
+        let archive = VersionsArchive(
+            base: persistPresets ? baseValues : values,
+            presets: persistPresets ? presets : [],
+            activeID: persistPresets ? activePresetID : nil,
+            baseName: persistPresets ? baseVersionName : "V1",
+            selectedSnapshot: persistPresets && hasEdits ? selectedSnapshot : nil,
+            defaults: codeInitial,
+            savedDefaults: sourceDefaults == codeInitial ? nil : sourceDefaults
+        )
         guard let data = try? JSONEncoder().encode(archive) else { return }
-        UserDefaults.standard.set(data, forKey: persistenceKey)
+        storage.set(data, forKey: persistenceKey)
     }
 
     private func persistThumbnails() {
-        guard let persistenceKey else { return }
-        UserDefaults.standard.set(versionThumbnails, forKey: persistenceKey + ".thumbnails")
+        guard persistPresets, let persistenceKey else { return }
+        storage.set(versionThumbnails, forKey: persistenceKey + ".thumbnails")
     }
 
     private func restoreVersions() {
         guard let persistenceKey,
-              let data = UserDefaults.standard.data(forKey: persistenceKey),
+              let data = storage.data(forKey: persistenceKey),
               let archive = try? JSONDecoder().decode(VersionsArchive.self, from: data),
               Set(archive.presets.map(\.id)).count == archive.presets.count else { return }
+        let sameBuild = archive.defaults == codeInitial
+        if sameBuild, let saved = archive.savedDefaults {
+            sourceDefaults = dialCopyModel(saved)
+        }
+        let previous = sameBuild ? nil : (archive.savedDefaults ?? archive.defaults)
         func normalized(_ model: Model) -> Model {
-            var value = dialCopyModel(model)
-            for control in controls { control.node.normalize(current: &value, fallback: baseValues) }
-            return value
+            reconciled(model, previous: previous, defaults: sourceDefaults, controls: controls)
+        }
+        if !persistPresets {
+            let current = archive.activeID.flatMap { id in archive.presets.first { $0.id == id }?.values }
+            baseValues = normalized(current ?? archive.base)
+            applyInternalValueChange(dialCopyModel(baseValues))
+            return
         }
         let restoredBase = normalized(archive.base)
         let restoredPresets = archive.presets.map {
@@ -321,7 +427,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         activePresetID = presets.contains(where: { $0.id == archive.activeID }) ? archive.activeID : nil
         applyInternalValueChange(activePresetID.flatMap { id in presets.first { $0.id == id }?.values } ?? baseValues)
         let keys = Set(presets.map { $0.id.uuidString } + ["base"])
-        versionThumbnails = (UserDefaults.standard.dictionary(forKey: persistenceKey + ".thumbnails") as? [String: Data] ?? [:])
+        versionThumbnails = (storage.dictionary(forKey: persistenceKey + ".thumbnails") as? [String: Data] ?? [:])
             .filter { keys.contains($0.key) && $0.value.count <= 256 * 1024 }
         if archive.activeID == activePresetID, let original = archive.selectedSnapshot {
             selectedSnapshot = normalized(original)
@@ -349,7 +455,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             return ""
         }
 
-        return DialKitCopyInstruction.make(panelName: name, valuesJSON: json)
+        return DialKitCopyInstruction.make(panelName: name, valuesJSON: json, timeline: panelBox.timelineProvider != nil)
     }
 
     // MARK: - Save changes
@@ -381,7 +487,9 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     package func markSourceSaved(_ edits: [DialKitSourceEdit]) {
         func applyingEdits(to model: Model) -> Model? {
             guard case var .object(fields)? = DialKitJSONValue(encoding: model) else { return nil }
-            for edit in edits { fields[edit.key] = edit.new }
+            for edit in edits {
+                fields[edit.key] = edit.applying(to: fields[edit.key] ?? .null)
+            }
             return DialKitJSONValue.object(fields).decode(as: Model.self)
         }
         guard !edits.isEmpty, let merged = applyingEdits(to: sourceDefaults) else { return }
@@ -393,8 +501,8 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             selectedSnapshot = saved
             selectedThumbnail = nil
             setThumbnail(nil, for: activePresetID)
-            persistVersions()
         }
+        persistVersions()
         objectWillChange.send()
     }
 
@@ -416,11 +524,105 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     }
 
     package func resolvedControls() -> [DialResolvedControl] {
-        controls.flatMap { $0.node.resolve(state: self) }
+        controls.map { $0.node.resolve(state: self) }
     }
 
     package func triggerAction(path: String) {
         onAction?(path)
+    }
+
+    func edit(path: String, _ change: (inout Model) -> Bool) {
+        guard !lockedPaths.contains(path) else { return }
+        var updated = dialCopyModel(values)
+        guard change(&updated) else { return }
+        // Apply component locks to complete motion writes too (mode changes,
+        // pasted Béziers and two-coordinate handle drags).
+        let locks = componentLocks(for: path)
+        if !locks.isEmpty, let field = fields.first(where: { $0.0 == path })?.1 {
+            var protected = dialCopyModel(values)
+            field.reset(&protected, updated, locks)
+            updated = protected
+        }
+        if updated != values { values = updated }
+    }
+
+    private func componentLocks(for path: String) -> Set<String> {
+        Set(lockedPaths.filter { $0.hasPrefix(path + ".") }.map { String($0.dropFirst(path.count + 1)) })
+    }
+
+    private var fields: [(String, DialField<Model>)] { controls.flatMap { $0.node.fields() } }
+
+    public func setLocked(_ locked: Bool, for path: String) {
+        if locked, pathCanvases[path] != nil { pathCanvases[path] = .off }
+        if locked { lockedPaths.insert(path) } else { lockedPaths.remove(path) }
+    }
+
+    /// Controller writes deliberately bypass gesture locks.
+    public func setValue<Value>(_ path: String, _ value: Value) { setValues([path: value]) }
+
+    public func setValues(_ changes: [String: Any]) {
+        var updated = dialCopyModel(values)
+        var changed = false
+        func flattened(_ input: [String: Any], prefix: String) -> [String: Any] {
+            var result = [String: Any]()
+            for (key, value) in input {
+                let path = dialResolvedPath(prefix: prefix, path: key)
+                if let nested = value as? [String: Any] {
+                    result.merge(flattened(nested, prefix: path)) { _, last in last }
+                } else { result[path] = value }
+            }
+            return result
+        }
+        let input = flattened(changes, prefix: "")
+        for (path, field) in fields {
+            if let raw = input[path], field.assign(&updated, raw, sourceDefaults) { changed = true }
+        }
+        if changed {
+            values = updated
+        }
+    }
+
+    public func randomize(in folder: String? = nil) { batch(folder, random: true) }
+    public func reset(in folder: String? = nil) { batch(folder, random: false) }
+
+    private func unlockedFields(in folder: String?) -> [(String, DialField<Model>)] {
+        fields.filter { path, _ in
+            !lockedPaths.contains(path) && (folder.map { path == $0 || path.hasPrefix($0 + ".") } ?? true)
+        }
+    }
+
+    // Controls may have changed since the defaults were declared or saved.
+    // Keep the original values for source comparisons and future wider ranges.
+    private var resetDefaults: Model {
+        var defaults = dialCopyModel(sourceDefaults)
+        for control in controls {
+            control.node.normalize(current: &defaults, fallback: sourceDefaults)
+        }
+        return defaults
+    }
+
+    package func canReset(in folder: String?) -> Bool {
+        let defaults = resetDefaults
+        return unlockedFields(in: folder).contains { _, field in !field.matches(defaults)(values) }
+    }
+
+    private func batch(_ folder: String?, random: Bool) {
+        let targets = unlockedFields(in: folder)
+        let defaults = random ? sourceDefaults : resetDefaults
+        var model = dialCopyModel(values)
+        for (path, field) in targets {
+            if random { field.randomize?(&model, defaults) }
+            else {
+                field.reset(&model, defaults, componentLocks(for: path))
+            }
+        }
+        if model != values { values = model }
+    }
+
+    public func resetValues() {
+        activePresetID = nil
+        values = resetDefaults
+        keepEdits()
     }
 
     private func synchronizeValues() {
@@ -434,7 +636,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     fileprivate func normalizedValues(_ newValue: Model) -> Model {
         var normalized = dialCopyModel(newValue)
         for control in controls {
-            control.node.normalizeMotion(current: &normalized, fallback: values)
+            control.node.normalize(current: &normalized, fallback: values, assignment: true)
         }
         return normalized
     }

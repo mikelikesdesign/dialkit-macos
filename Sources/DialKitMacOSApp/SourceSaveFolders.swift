@@ -1,29 +1,42 @@
 import Foundation
+import DialkitmacOSProtocol
+import DialkitmacOSSourceSave
+import os
 
-/// The project folder Save changes writes into, found from the file that declares the panel,
-/// like dialkit-ios's helper writes only to the project it runs in. No prompt: the inspector
-/// already runs on your Mac with your permissions, and SourceSaver only changes value literals
-/// in `.swift` files under this folder.
-enum SourceSaveFolders {
-    /// The nearest folder above `file` that is a git checkout's root, or else the nearest one
-    /// that holds an Xcode project, workspace or Package.swift. Nil when neither is found
-    /// below your home folder, so a stray file can't widen the scope to everything.
-    static func projectRoot(for file: String, fileManager: FileManager = .default) -> URL? {
-        let start = URL(fileURLWithPath: file).resolvingSymlinksInPath().standardizedFileURL
-            .deletingLastPathComponent()
-        let home = fileManager.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL.path
-        var projectRoot: URL?
-        var folder = start
-        while folder.path != "/" && folder.path != home {
-            let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
-            if names.contains(".git") { return folder }
-            if projectRoot == nil, names.contains(where: {
-                $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") || $0 == "Package.swift"
-            }) {
-                projectRoot = folder
-            }
-            folder = folder.deletingLastPathComponent()
-        }
-        return projectRoot
+/// A single authenticated connection / Preview activation. A background save
+/// retains its original session, never a pointer to the next connection's grant.
+final class SourceSaveSession: Sendable {
+    let challenge: UUID
+    private let grant: DialKitSaveGrant
+    private let registry: DialKitSaveRegistry
+    private let active = OSAllocatedUnfairLock(initialState: true)
+
+    init?(registry: DialKitSaveRegistry, id: UUID, challenge: UUID, proof: Data) {
+        guard let grant = registry.read(id),
+              grant.credential.verifies(proof, challenge: challenge),
+              grant.isCurrent else { return nil }
+        self.challenge = challenge
+        self.grant = grant
+        self.registry = registry
+    }
+
+    func invalidate() { active.withLock { $0 = false } }
+
+    var isCurrent: Bool {
+        guard active.withLock({ $0 }),
+              let stored = registry.read(grant.credential.id),
+              stored.project == grant.project, stored.roots == grant.roots, stored.target == grant.target,
+              stored.credential.verifies(grant.credential.proof(challenge), challenge: challenge),
+              grant.isCurrent else { return false }
+        return active.withLock { $0 }
+    }
+
+    func apply(_ request: SourceSaveRequest) -> SourceSaver.Outcome {
+        SourceSaver(grant: grant, authorized: { self.isCurrent }).apply(request)
+    }
+
+    func validate(_ data: Data, proof: Data) -> DialKitSavePayload? {
+        guard grant.credential.verifies(proof, challenge: challenge, payload: data) else { return nil }
+        return try? JSONDecoder().decode(DialKitSavePayload.self, from: data)
     }
 }

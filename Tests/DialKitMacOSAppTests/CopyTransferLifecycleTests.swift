@@ -63,13 +63,14 @@ final class CopyTransferLifecycleTests: XCTestCase {
         throw DialKitCopyTransferError.timedOut
     }
 
+    @MainActor
     private final class Peer {
         let connection: NWConnection
         var requestIDs: [UUID] = []
         private var buffer = Data()
 
         init(port: UInt16, panel: DialKitPanelSnapshot) throws {
-            connection = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)), using: .tcp)
+            connection = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)), using: try DialKitSessionKey(port: port).parameters())
             connection.start(queue: DispatchQueue(label: "Copy test peer"))
             try send(.hello(.init(appName: "Copy test", panels: [panel])))
             receive()

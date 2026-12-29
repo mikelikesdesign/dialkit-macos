@@ -89,6 +89,7 @@ final class DialKitMacOSAppTests: XCTestCase {
     func testColorDraftCommitNormalizesValidEditsAndRevertsInvalidEdits() {
         XCTAssertEqual(InspectorDraft.color(" ff00aa80 ", fallback: "#000000"), "#FF00AA80")
         XCTAssertEqual(InspectorDraft.color("#abc", fallback: "#000000"), "#ABC")
+        XCTAssertEqual(InspectorDraft.color("abcf", fallback: "#000000"), "#ABCF")
         for draft in ["", "#12", "#GG0000", "#123456789"] {
             XCTAssertEqual(InspectorDraft.color(draft, fallback: "#aabbcc"), "#AABBCC")
         }
@@ -126,7 +127,7 @@ final class DialKitMacOSAppTests: XCTestCase {
         defer { observer.cancel() }
         let port = try XCTUnwrap(service.listeningPort)
         for _ in 0..<5 {
-            let competitor = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+            let competitor = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: try DialKitSessionKey(port: port).parameters())
             competitor.start(queue: DispatchQueue(label: "CompetingPreview"))
             let hello = DialKitAgentMessage.hello(.init(appName: "Competing Preview", panels: []))
             competitor.send(content: try DialKitWireCodec.encode(hello), completion: .contentProcessed { _ in })

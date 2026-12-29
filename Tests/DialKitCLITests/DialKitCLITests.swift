@@ -32,10 +32,15 @@ final class DialKitCLITests: XCTestCase {
         XCTAssertEqual(try DialProjectTargets.names(in: project), ["My App"])
     }
 
-    func testDemoProjectHasOnlyItsRealTarget() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("Examples/DialKitDemo/DialKitDemo.xcodeproj/project.pbxproj"))
-        XCTAssertEqual(try DialProjectTargets.names(in: data), ["DialKitDemo"])
+    func testProjectReferencesDoNotCountAsTargets() throws {
+        let data = Data("""
+        { objects = {
+            A /* Library */ = { isa = PBXNativeTarget; name = Library; };
+            B /* My App */ = { isa = PBXFileReference; name = "My App"; };
+            C /* My App */ = { isa = PBXNativeTarget; name = "My App"; };
+        }; }
+        """.utf8)
+        XCTAssertEqual(try DialProjectTargets.names(in: data), ["Library", "My App"])
     }
 
     func testInvalidProjectStructureIsRejected() {

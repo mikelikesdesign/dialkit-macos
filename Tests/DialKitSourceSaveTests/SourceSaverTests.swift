@@ -31,6 +31,189 @@ final class SourceSaverTests: XCTestCase {
         SourceSaver(root: root).apply(SourceSaveRequest(file: file.path, line: line, type: type, edits: edits))
     }
 
+    func testSkipsManualEditsAndStillSavesMatchingLiterals() throws {
+        let file = try write("Card.swift", #"""
+        let panel = DialPanelState(name: "Card", initial: Card(width: 135, title: "Manual", enabled: false, opacity: 1_000.0, text: "a\nb", scale: [1, 8]), controls: [])
+        """#)
+        let outcome = apply(file: file, line: 1, type: "Card", [
+            .init(key: "width", old: .number(20), new: .number(42)),
+            .init(key: "title", old: .string("Before"), new: .string("After")),
+            .init(key: "enabled", old: .bool(true), new: .bool(false)),
+            .init(key: "opacity", old: .number(1000), new: .number(50)),
+            .init(key: "text", old: .string("a\nb"), new: .string("OK")),
+            .init(key: "scale", old: .array([.number(1), .number(2)]), new: .array([.number(3), .number(4)]))
+        ])
+        XCTAssertEqual(outcome.results.map(\.saved), [false, false, true, true, true, false])
+        XCTAssertEqual(try read("Card.swift"), #"""
+        let panel = DialPanelState(name: "Card", initial: Card(width: 135, title: "Manual", enabled: false, opacity: 50.0, text: "OK", scale: [1, 8]), controls: [])
+        """#)
+    }
+
+    func testAmbiguousPanelLineNeverWritesEvenWithIdenticalDefaults() throws {
+        let call = #"DialPanelState(name: "Card", initial: Card(width: 20), controls: [])"#
+        let source = "let a = \(call); let b = \(call)"
+        let file = try write("Card.swift", source)
+        let outcome = apply(file: file, line: 1, type: "Card", [
+            .init(key: "width", old: .number(20), new: .number(42))
+        ])
+        XCTAssertEqual(outcome.results.map(\.saved), [false])
+        XCTAssertTrue(outcome.files.isEmpty)
+        XCTAssertEqual(try read("Card.swift"), source)
+    }
+
+    func testStaleTimelineMotionAndNumbersAreSkipped() throws {
+        let source = #"let t = DialTimelineState(name: "Test", clips: ["a": DialClip(at: 3, transition: .spring(.time(duration: 1, bounce: 0.7)))])"#
+        let file = try write("Timeline.swift", source)
+        func clip(_ at: Double, _ bounce: Double) -> DialKitJSONValue {
+            .object(["at": .number(at), "transition": .object(["spring": .object(["_0": .object([
+                "time": .object(["duration": .number(1), "bounce": .number(bounce)])
+            ])])])])
+        }
+        let outcome = apply(file: file, line: 1, type: "Dictionary", [
+            .init(key: "a", old: clip(1, 0.1), new: clip(2, 0.2))
+        ])
+        XCTAssertEqual(outcome.results.map(\.saved), [false, false])
+        XCTAssertEqual(try read("Timeline.swift"), source)
+    }
+
+    func testNumericArraysPointsAndComputedValues() throws {
+        let file = try write("Card.swift", """
+        let dial = DialPanelState(name: "Card", initial: Card(scale: [1.0, 2.0], pad: CGPoint(x: 0, y: 0), computed: [1, area()]), controls: [])
+        """)
+        let outcome = apply(file: file, line: 1, type: "Card", ["scale", "pad", "computed"].map {
+            DialKitSourceEdit(key: $0, old: $0 == "pad" ? .array([.number(0), .number(0)]) : .array([.number(1), .number(2)]),
+                              new: .array([.number(0.5), .number(3)]))
+        })
+        XCTAssertEqual(outcome.results.map(\.saved), [true, true, false])
+        XCTAssertTrue(try read("Card.swift").contains("scale: [0.5, 3.0], pad: CGPoint(x: 0.5, y: 3), computed: [1, area()]"))
+    }
+
+    func testPartialTrackAcknowledgementUsesCodablePathsAndSkipsRemovedArguments() throws {
+        let file = try write("Timeline.swift", """
+        let t = DialTimelineState(name: "Intro", clips: [
+            "card.rise": DialClip(props: ["card.y": .init(from: 0, to: 10, duration: computed())])
+        ])
+        """)
+        func clip(at: Double, delay: Double, to: Double, duration: Double) -> DialKitJSONValue {
+            let step: DialKitJSONValue = .object(["duration": .number(duration), "to": .object(["value": .number(to)])])
+            let track: DialKitJSONValue = .object(["delay": .number(delay), "steps": .array([step])])
+            return .object(["at": .number(at), "props": .object(["card.y": track])])
+        }
+        let edits = [DialKitSourceEdit(key: "card.rise", old: clip(at: 1, delay: 0, to: 10, duration: 1),
+                                       new: clip(at: 2, delay: 3, to: 20, duration: 4))]
+        let outcome = apply(file: file, line: 1, type: "Dictionary", edits)
+        XCTAssertEqual(outcome.results.filter(\.saved).count, 2)
+        let source = try read("Timeline.swift")
+        XCTAssertFalse(source.contains("at: 2"))
+        XCTAssertTrue(source.contains(".init(delay: 3, from: 0, to: 20, duration: computed())"))
+        XCTAssertEqual(outcome.savedEdits(from: edits).first?.new, clip(at: 1, delay: 3, to: 20, duration: 1))
+    }
+
+    func testDoesNotWriteUploadedImageBytes() throws {
+        let text = "let panel = DialPanelState(name: \"Card\", initial: Card(image: \"\"), controls: [])"
+        let view = try write("Image.swift", text)
+        let result = apply(file: view, line: 1, type: "Card", [
+            DialKitSourceEdit(key: "image", old: .string(""), new: .string("data:image/png;base64,AAAA"))
+        ])
+        XCTAssertEqual(result.results.map(\.saved), [false])
+        XCTAssertEqual(try read("Image.swift"), text)
+    }
+
+    func testTimelineAddsDefaultsAndWritesScalarTrackShorthand() throws {
+        let file = try write("Timeline.swift", """
+        let timeline = DialTimelineState(name: "Hero", clips: [
+            "rise": DialClip(from: ["y": 4], steps: [DialStep(duration: 1, to: ["y": 0])]),
+            "scale": DialClip(props: ["s": .init(from: 1, to: 2, duration: 4)])
+        ])
+        """)
+        let time: DialKitJSONValue = .object(["time": .object(["duration": .number(1), "bounce": .number(0.2)])])
+        let curve: DialKitJSONValue = .object(["spring": .object(["_0": time])])
+        func rise(_ edited: Bool) -> DialKitJSONValue {
+            var step: [String: DialKitJSONValue] = ["duration": .number(1)]
+            if edited { step["transition"] = curve }
+            return .object(["steps": .array([.object(step)]), "at": .number(edited ? 2 : 0), "loop": .bool(edited)])
+        }
+        func scale(_ edited: Bool) -> DialKitJSONValue {
+            let step: DialKitJSONValue = .object(["duration": .number(edited ? 3 : 4),
+                                                 "to": .object(["value": .number(edited ? 5 : 2)])])
+            return .object(["props": .object(["s": .object(["delay": .number(edited ? 1 : 0), "steps": .array([step])])])])
+        }
+        let result = apply(file: file, line: 1, type: "Dictionary", [
+            .init(key: "rise", old: rise(false), new: rise(true)),
+            .init(key: "scale", old: scale(false), new: scale(true))
+        ])
+        XCTAssertEqual(result.results.filter(\.saved).count, 6)
+        let source = try read("Timeline.swift")
+        XCTAssertTrue(source.contains(#"DialClip(at: 2, from: ["y": 4], loop: true, steps:"#), source)
+        XCTAssertTrue(source.contains(#"to: ["y": 0], transition: .spring(.time(duration: 1, bounce: 0.2))"#), source)
+        XCTAssertTrue(source.contains(".init(delay: 1, from: 1, to: 5, duration: 3)"), source)
+    }
+
+    func testTimelineCanRestoreAndReapplyInheritedStepAndTrackTransitions() throws {
+        let file = try write("Timeline.swift", """
+        let timeline = DialTimelineState(name: "Hero", clips: [
+            "rise": DialClip(steps: [.init(duration: 1, to: ["value": 2])]),
+            "scale": DialClip(props: ["s": DialTrack(from: 1, to: 2, duration: 1)])
+        ])
+        """)
+        func edits(_ explicit: Bool) -> [DialKitSourceEdit] {
+            func step(_ explicit: Bool) -> DialKitJSONValue {
+                var fields: [String: DialKitJSONValue] = ["duration": .number(1), "to": .object(["value": .number(2)])]
+                if explicit {
+                    fields["transition"] = .object(["spring": .object(["_0": .object([
+                        "time": .object(["duration": .number(1), "bounce": .number(0.2)])
+                    ])])])
+                }
+                return .object(fields)
+            }
+            func track(_ explicit: Bool) -> DialKitJSONValue {
+                .object(["props": .object(["s": .object(["delay": .number(0), "from": .number(1),
+                                                         "steps": .array([step(explicit)])])])])
+            }
+            return [
+                .init(key: "rise", old: .object(["steps": .array([step(!explicit)])]),
+                      new: .object(["steps": .array([step(explicit)])])),
+                .init(key: "scale", old: track(!explicit), new: track(explicit))
+            ]
+        }
+        for explicit in [true, false, true] {
+            let result = apply(file: file, line: 1, type: "Dictionary", edits(explicit))
+            XCTAssertEqual(result.results.map(\.saved), [true, true])
+            XCTAssertEqual(result.savedEdits(from: edits(explicit)).map(\.new), edits(explicit).map(\.new))
+            let source = try read("Timeline.swift")
+            XCTAssertEqual(source.components(separatedBy: "transition: .spring(").count - 1, explicit ? 2 : 0)
+            XCTAssertEqual(source.components(separatedBy: "transition: nil").count - 1, explicit ? 0 : 2)
+        }
+    }
+
+    func testRestoringInheritanceSkipsComputedTransition() throws {
+        let source = """
+        let timeline = DialTimelineState(name: "Hero", clips: [
+            "rise": DialClip(steps: [DialStep(duration: 1, to: ["y": 0], transition: customCurve())])
+        ])
+        """
+        let file = try write("Timeline.swift", source)
+        let oldStep: DialKitJSONValue = .object(["duration": .number(1), "transition": .object(["spring": .object([:])])])
+        let newStep: DialKitJSONValue = .object(["duration": .number(1)])
+        let result = apply(file: file, line: 1, type: "Dictionary", [
+            .init(key: "rise", old: .object(["steps": .array([oldStep])]), new: .object(["steps": .array([newStep])]))
+        ])
+        XCTAssertEqual(result.results.map(\.saved), [false])
+        XCTAssertEqual(try read("Timeline.swift"), source)
+    }
+
+    func testTimelineEditsOnlyNamedLiteralClip() throws {
+        let file = try write("Timeline.swift", """
+        let timeline = DialTimelineState(name: "Hero", clips: ["rise": DialClip(at: 0, duration: 1.0, from: ["y": 4])])
+        """)
+        let outcome = apply(file: file, line: 1, type: "Dictionary", [
+            DialKitSourceEdit(key: "rise", old: .object(["at": .number(0), "from": .object(["y": .number(4)])]),
+                     new: .object(["at": .number(0.3), "from": .object(["y": .number(8)])]))
+        ])
+        XCTAssertEqual(outcome.results.map(\.saved), [true, true])
+        XCTAssertTrue(try read("Timeline.swift").contains("at: 0.3, duration: 1.0, from: [\"y\": 8]"))
+    }
+
     func testWritesStructDefaultsInAnotherFile() throws {
         try write("Model.swift", """
         struct CardModel: Codable, Equatable {
@@ -101,12 +284,16 @@ final class SourceSaverTests: XCTestCase {
         }
         """)
         let view = try write("View.swift", "let dial = DialPanelState(name: \"M\", initial: Motion(), controls: [])\n")
+        let spring: DialKitJSONValue = .object(["time": .object(["duration": .number(0.35), "bounce": .number(0.24)])])
+        let transition: DialKitJSONValue = .object(["spring": .object(["_0": .object([
+            "time": .object(["duration": .number(0.3), "bounce": .number(0.1)])
+        ])])])
         let outcome = apply(file: view, line: 1, type: "Motion", [
-            DialKitSourceEdit(key: "spring", old: .null,
+            DialKitSourceEdit(key: "spring", old: spring,
                      new: .object(["physics": .object(["stiffness": .number(200), "damping": .number(25.5), "mass": .number(1)])])),
-            DialKitSourceEdit(key: "named", old: .null,
+            DialKitSourceEdit(key: "named", old: spring,
                      new: .object(["time": .object(["duration": .number(0.4), "bounce": .number(0.2)])])),
-            DialKitSourceEdit(key: "transition", old: .null,
+            DialKitSourceEdit(key: "transition", old: transition,
                      new: .object(["easing": .object(["duration": .number(0.25), "bezier": .object([
                          "x1": .number(0.25), "y1": .number(0.1), "x2": .number(0.25), "y2": .number(1)])])])),
         ])
@@ -115,6 +302,33 @@ final class SourceSaverTests: XCTestCase {
         XCTAssertTrue(text.contains("var spring: DialSpring = .physics(stiffness: 200, damping: 25.5, mass: 1)"), text)
         XCTAssertTrue(text.contains("var named = DialSpring.time(duration: 0.4, bounce: 0.2)"), text)
         XCTAssertTrue(text.contains("var transition: DialTransition = .easing(duration: 0.25, bezier: DialBezier(x1: 0.25, y1: 0.1, x2: 0.25, y2: 1))"), text)
+    }
+
+    func testSavesStyleInSeparateLibraryFile() throws {
+        let app = try write("App/Settings.swift", """
+        struct Settings: Codable, Equatable {
+            var degrees = 135.0
+            var style = SharedStyle()
+        }
+        @StateObject private var panel = DialkitmacOS.DialPanelState(
+            name: "Settings", initial: Settings(), controls: Settings.controls
+        )
+        """)
+        try write("Sources/Shared/Style.swift", """
+        @_spi(Preferences) public struct SharedStyle: Codable, Equatable {
+            public var diameter = 220.0
+            public var tickCount = 48
+            public init() {}
+        }
+        """)
+        let outcome = apply(file: app, line: 5, type: "Preferences.Settings", [
+            DialKitSourceEdit(key: "style", old: .object(["diameter": .number(220), "tickCount": .number(48)]),
+                              new: .object(["diameter": .number(280), "tickCount": .number(60)]))
+        ])
+        XCTAssertEqual(outcome.files, ["Sources/Shared/Style.swift"], "\(outcome.results)")
+        let style = try read("Sources/Shared/Style.swift")
+        XCTAssertTrue(style.contains("var diameter = 280.0"))
+        XCTAssertTrue(style.contains("var tickCount = 60\n"))
     }
 
     func testWritesNestedStructValues() throws {
@@ -247,5 +461,51 @@ final class SourceSaverTests: XCTestCase {
         XCTAssertEqual(SwiftLiteral.number(0.35, preferInteger: false), "0.35")
         XCTAssertEqual(SwiftLiteral.number(12.5, preferInteger: true), "12.5")
         XCTAssertNil(SwiftLiteral.number(.infinity, preferInteger: false))
+    }
+}
+
+extension SourceSaverTests {
+    func testRefusesSymlinkedPanelAndDiscoveredModel() throws {
+        let folder = root.appendingPathComponent("Project")
+        let view = try write("Project/View.swift", "let panel = DialPanelState(name: \"Card\", initial: Card(), controls: [])")
+        let original = "struct Card { var radius = 1 }"
+        let model = try write("Other/Card.swift", original)
+        let link = folder.appendingPathComponent("Card.swift")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: model)
+        let saver = SourceSaver(root: folder)
+        let edit = DialKitSourceEdit(key: "radius", old: .number(1), new: .number(2))
+        for path in [link.path, view.path, folder.path + "/../Other/Card.swift", model.path] {
+            XCTAssertTrue(saver.apply(.init(file: path, line: 1, type: "Card", edits: [edit])).files.isEmpty)
+        }
+        XCTAssertEqual(try read("Other/Card.swift"), original)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), model.path)
+    }
+
+    func testAdditionalRootAndRevocationBeforeCommit() throws {
+        let view = try write("App/View.swift", "let panel = DialPanelState(name: \"Card\", initial: Card(), controls: [])")
+        let original = "struct Card { var radius = 1 }"
+        let model = try write("Shared/Card.swift", original)
+        let project = root.appendingPathComponent("App/MyApp.xcodeproj")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let grant = try DialKitSaveGrant(project: project, target: "Demo", additionalRoots: [model.deletingLastPathComponent()])
+        let request = SourceSaveRequest(file: view.path, line: 1, type: "Card", edits: [
+            DialKitSourceEdit(key: "radius", old: .number(1), new: .number(2))
+        ])
+        XCTAssertTrue(SourceSaver(root: view.deletingLastPathComponent()).apply(request).files.isEmpty)
+        let allowed = root.appendingPathComponent("allowed")
+        try Data().write(to: allowed)
+        let revoked = SourceSaver(grant: grant) {
+            // Revoke as soon as a replacement is staged, before rename.
+            let names = try? FileManager.default.contentsOfDirectory(atPath: model.deletingLastPathComponent().path)
+            if names?.contains(where: { $0.hasPrefix(".dialkit-") }) == true {
+                try? FileManager.default.removeItem(at: allowed)
+            }
+            return FileManager.default.fileExists(atPath: allowed.path)
+        }
+        XCTAssertTrue(revoked.apply(request).files.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: allowed.path))
+        XCTAssertEqual(try read("Shared/Card.swift"), original)
+        XCTAssertEqual(SourceSaver(grant: grant, authorized: { true }).apply(request).files.count, 1)
+        XCTAssertTrue(try read("Shared/Card.swift").contains("radius = 2"))
     }
 }

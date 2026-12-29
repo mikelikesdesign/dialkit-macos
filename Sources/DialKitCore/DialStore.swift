@@ -2,6 +2,8 @@ import Combine
 import Foundation
 import DialkitmacOSProtocol
 
+public typealias DialShortcut = DialkitmacOSProtocol.DialShortcut
+
 package final class AnyDialPanelBox: ObservableObject, Identifiable {
     package let id: UUID
     package let objectWillChange = ObservableObjectPublisher()
@@ -29,6 +31,15 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     private var sourceEditsProvider: (() -> [DialKitSourceEdit])?
     private var markSourceSavedHandler: (([DialKitSourceEdit]) -> Void)?
     private var cancellable: AnyCancellable?
+    package var timelineProvider: (() -> DialKitTimelineSnapshot?)?
+    package var timelineCommand: ((DialKitPanelCommand) -> Void)?
+    var panelCommand: ((DialKitPanelCommand) -> Void)?
+    var currentUploads: [String: (url: String, id: String)] = [:]
+    var shortcuts = [String: String]()
+    var shortcutOptions = [String: DialShortcut]()
+    var openState: () -> Bool = { true }
+    var canvases: () -> [String: DialPathTool] = { [:] }
+    var locks: () -> Set<String> = { [] }
 
     package init(id: UUID) {
         self.id = id
@@ -86,6 +97,22 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     }
 
     package func bind<Model>(to state: DialPanelState<Model>) where Model: Codable & Equatable {
+        shortcuts = state.shortcuts
+        shortcutOptions = state.shortcutOptions
+        openState = { [weak state] in state?.isOpen ?? true }
+        canvases = { [weak state] in state?.pathCanvases ?? [:] }
+        locks = { [weak state] in state?.lockedPaths ?? [] }
+        panelCommand = { [weak state] command in
+            switch command {
+            case let .setOpen(open): state?.setOpen(open)
+            case let .pathTool(path, tool): state?.setPathTool(tool, for: path)
+            case let .lock(path, locked): state?.setLocked(locked, for: path)
+            case let .reset(folder): state?.reset(in: folder)
+            case let .randomize(folder): state?.randomize(in: folder)
+            case .cycleSpeed: DialPlayback.shared.cycle()
+            default: state?.panelBox.timelineCommand?(command)
+            }
+        }
         baseNameProvider = { [weak state] in state?.baseVersionName ?? "V1" }
         renameVersionHandler = { [weak state] id, name in state?.renameVersion(id: id, name: name) }
         thumbnailProvider = { [weak state] id in state?.thumbnail(for: id) }
@@ -147,6 +174,18 @@ public final class DialStore: ObservableObject {
 }
 
 public extension DialStore {
+    func getPanelOpen(_ id: UUID) -> Bool? {
+        panels.first { $0.id == id }?.openState()
+    }
+
+    func setPanelOpen(_ id: UUID, _ open: Bool) {
+        panels.first { $0.id == id }?.perform(.setOpen(open))
+    }
+
+    func togglePanelOpen(_ id: UUID) {
+        if let open = getPanelOpen(id) { setPanelOpen(id, !open) }
+    }
+
     @discardableResult
     func setRemoteMotionComponent(panelID: UUID, path: String, component: DialKitMotionComponent) -> Bool {
         guard let panel = panels.first(where: { $0.id == panelID }) else { return false }

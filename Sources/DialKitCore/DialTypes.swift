@@ -257,7 +257,7 @@ package func dialResolvedPath(prefix: String, path: String) -> String {
 }
 
 package func dialIsValidHexColor(_ value: String) -> Bool {
-    let pattern = "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+    let pattern = "^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
     return value.range(of: pattern, options: .regularExpression) != nil
 }
 
@@ -285,4 +285,21 @@ package func dialInferredStep(for range: ClosedRange<Double>) -> Double {
         return 1
     }
     return 10
+}
+
+extension DialTransition {
+    func resetting(to initial: Self, locks: Set<String>) -> Self {
+        func select(_ key: String, _ current: Double, _ value: Double) -> Double { locks.contains(key) ? current : value }
+        switch (self, initial) {
+        case let (.easing(d, b), .easing(t, p)):
+            return .easing(duration: select("duration", d, t), bezier: .init(
+                x1: select("x1", b.x1, p.x1), y1: select("y1", b.y1, p.y1),
+                x2: select("x2", b.x2, p.x2), y2: select("y2", b.y2, p.y2)))
+        case let (.spring(.time(d, b)), .spring(.time(t, v))):
+            return .spring(.time(duration: select("duration", d, t), bounce: select("bounce", b, v)))
+        case let (.spring(.physics(k, c, m)), .spring(.physics(a, b, v))):
+            return .spring(.physics(stiffness: select("stiffness", k, a), damping: select("damping", c, b), mass: select("mass", m, v)))
+        default: return self
+        }
+    }
 }

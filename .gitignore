@@ -6,3 +6,9 @@ xcuserdata/
 DialKit MacOS.app/
 DialKit macOS.app/
 Dialkit macOS.app/
+
+# Keep local demo apps out of the package.
+/Examples/DialKitDemo/
+/Examples/KnobStudio/
+/Scripts/run-knob-studio.sh
+/Dialkit Demo.app/

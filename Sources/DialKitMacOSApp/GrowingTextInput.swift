@@ -95,6 +95,8 @@ final class GrowingTextScrollView: NSScrollView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        focusRingType = .none
+        editor.focusRingType = .none
         drawsBackground = false
         borderType = .noBorder
         hasVerticalScroller = true
