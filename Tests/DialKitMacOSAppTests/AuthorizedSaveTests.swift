@@ -10,6 +10,95 @@ import DialkitmacOSSourceSave
 final class AuthorizedSaveTests: XCTestCase {
     struct Config: Codable, Equatable { var radius = 1 }
 
+    func testSourceSavePreservesExactIntegersAcrossEditsAndReset() throws {
+        struct Settings: Codable, Equatable {
+            var seed = 9_007_199_254_740_993
+            var count = Int.max
+            var identifier = UInt64.max
+            var title = "Card"
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("View.swift")
+        let source = #"let p = DialPanelState(name: "Card", initial: Settings(seed: 0x20_0000_0000_0001, count: 9223372036854775807, identifier: 18446744073709551615, title: "Card"), controls: [])"#
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let panel = DialPanelState(name: "Card", initial: Settings(), controls: [
+            .seed("seed", keyPath: \.seed, range: Int.min...Int.max),
+            .stepper("count", keyPath: \.count, range: Int.min...Int.max),
+            .text("title", keyPath: \.title)
+        ])
+        func save() throws -> [Bool] {
+            let data = try JSONEncoder().encode(panel.sourceEdits().map(\.withoutImageData))
+            let edits = try JSONDecoder().decode([DialKitSourceEdit].self, from: data)
+            let outcome = SourceSaver(root: folder).apply(.init(file: file.path, line: 1, type: "Settings", edits: edits))
+            panel.markSourceSaved(outcome.savedEdits(from: edits))
+            return outcome.results.map(\.saved)
+        }
+        panel.setValue("title", "New")
+        XCTAssertEqual(try save(), [true])
+        panel.resetValues()
+        XCTAssertEqual(panel.values, Settings(title: "New"))
+        XCTAssertFalse(panel.hasSourceChanges)
+
+        panel.setValue("seed", 9_007_199_254_740_992)
+        panel.setValue("count", Int.min)
+        XCTAssertEqual(try save(), [true, true])
+        XCTAssertFalse(panel.hasSourceChanges)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(saved.contains("seed: 9007199254740992, count: -9223372036854775808"))
+
+        // The adjacent number on disk rounds to the same Double as the baseline.
+        let manual = saved.replacingOccurrences(of: "9007199254740992", with: "9007199254740993")
+        try manual.write(to: file, atomically: true, encoding: .utf8)
+        panel.setValue("seed", -9_007_199_254_740_993)
+        XCTAssertEqual(try save(), [false])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), manual)
+        try saved.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try save(), [true])
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("seed: -9007199254740993"))
+        XCTAssertFalse(panel.hasSourceChanges)
+
+        panel.setValue("count", Int.max)
+        panel.values.identifier = UInt64.max - 1
+        XCTAssertEqual(try save(), [true, true])
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("count: 9223372036854775807, identifier: 18446744073709551614"))
+        XCTAssertFalse(panel.hasSourceChanges)
+    }
+
+    func testNestedVectorGuardsUntouchedCoordinatesAndMergesOnlySavedValues() throws {
+        struct Style: Codable, Equatable { var scale = [0.34, 0.86, 0.42] }
+        struct Card: Codable, Equatable { var style = Style() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Card.swift")
+        let source = #"let p = DialPanelState(name: "Card", initial: Card(style: Style(scale: [0.34, 0.86, 0.42])), controls: [])"#
+        let panel = DialPanelState(name: "Card", initial: Card(), controls: [
+            .vector("scale", keyPath: \.style.scale, range: 0...1, step: 0.1)
+        ])
+        panel.setValue("scale", [0.5, 0.9, 0.4])
+        let edits = panel.sourceEdits()
+        func save() -> SourceSaver.Outcome {
+            SourceSaver(root: folder).apply(.init(file: file.path, line: 1, type: "Card", edits: edits))
+        }
+        let manual = source.replacingOccurrences(of: "0.86", with: "0.88")
+        try manual.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(save().results.map(\.saved), [false])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), manual)
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let outcome = save()
+        XCTAssertEqual(outcome.results.map(\.saved), [true])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source.replacingOccurrences(of: "0.34", with: "0.5"))
+        panel.setValue("scale", [0.5, 0.7, 0.4])
+        panel.markSourceSaved(outcome.savedEdits(from: edits))
+        XCTAssertTrue(panel.hasSourceChanges)
+        XCTAssertEqual(panel.sourceEdits().first?.old, .object(["scale": .array([.number(0.5), .number(0.86), .number(0.42)])]))
+        panel.resetValues()
+        XCTAssertEqual(panel.values.style.scale, [0.5, 0.9, 0.4])
+        XCTAssertFalse(panel.hasSourceChanges)
+    }
+
     func testRoundedCoordinatesAndEmptyPathSaveThenSurviveRelaunch() throws {
         struct Drawing: Codable, Equatable {
             var band = [0.34, 0.86]
@@ -49,9 +138,9 @@ final class AuthorizedSaveTests: XCTestCase {
         XCTAssertEqual(panel.values.band, [0.3, 0.9])
         XCTAssertFalse(panel.values.path.isEmpty)
         let stroke = "M 0 0 C 10 10 20 20 30 30"
-        panel.setValue("band", [0.5, 0.8])
-        panel.setValue("scale", [0.5, 0.8])
-        panel.setValue("pad", CGPoint(x: 0.5, y: 0.8))
+        panel.setValue("band", [0.5, 0.9])
+        panel.setValue("scale", [0.5, 0.9])
+        panel.setValue("pad", CGPoint(x: 0.5, y: 0.9))
         panel.setValue("path", stroke)
         // Manual edits, even ones that round to the same coordinates, still win.
         let manual = source.replacingOccurrences(of: "0.34", with: "0.32")
@@ -63,9 +152,15 @@ final class AuthorizedSaveTests: XCTestCase {
         XCTAssertEqual(try save(panel).results.filter(\.saved).map(\.key), ["band", "pad", "path", "scale"])
         XCTAssertFalse(panel.hasSourceChanges)
         let saved = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertTrue(saved.contains("band: [0.5, 0.8], scale: [0.5, 0.8], pad: CGPoint(x: 0.5, y: 0.8), path: \"\(stroke)\""))
+        XCTAssertTrue(saved.contains("band: [0.5, 0.86], scale: [0.5, 0.86], pad: CGPoint(x: 0.5, y: 0.86), path: \"\(stroke)\""))
 
         let restored = launch()
+        XCTAssertFalse(restored.hasSourceChanges)
+        restored.setValue("band", [0.5, 0.8])
+        restored.setValue("scale", [0.5, 0.8])
+        restored.setValue("pad", CGPoint(x: 0.5, y: 0.8))
+        XCTAssertEqual(try save(restored).results.filter(\.saved).map(\.key), ["band", "pad", "scale"])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), saved.replacingOccurrences(of: "0.86", with: "0.8"))
         XCTAssertFalse(restored.hasSourceChanges)
         restored.setValue("scale", [0.2, 0.7])
         restored.setValue("path", "M 0 0 C 1 2 3 4 5 6")

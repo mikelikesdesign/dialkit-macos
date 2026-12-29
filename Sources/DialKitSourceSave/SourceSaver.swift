@@ -445,14 +445,14 @@ private final class Session {
         }
 
         switch new {
-        case let .number(value):
+        case .number, .integer, .unsignedInteger:
             guard let literal = NumberLiteral(expression) else {
                 return skip("its value in code isn't a number literal")
             }
-            guard let text = SwiftLiteral.number(value, preferInteger: literal.isInteger) else {
-                return skip("\(value) can't be written as a Swift number")
+            guard let text = literal.replacement(for: new) else {
+                return skip("the value can't be written as a Swift number")
             }
-            return writeLiteral(.number(literal.value), as: text)
+            return writeLiteral(literal.json, as: text)
 
         case let .bool(value):
             guard expression.is(BooleanLiteralExprSyntax.self) else {
@@ -516,8 +516,7 @@ private final class Session {
             return results
 
         case let .array(values):
-            guard case let .array(previous) = old, previous.count == values.count, (2...4).contains(values.count),
-                  values.allSatisfy({ if case .number = $0 { return true }; return false }) else {
+            guard case let .array(previous) = old, previous.count == values.count, (2...4).contains(values.count) else {
                 return skip("expected a numeric pair or vector")
             }
             let elements: [ExprSyntax]
@@ -535,10 +534,9 @@ private final class Session {
             // A vector is reported as one property. Validate every coordinate
             // before scheduling any replacements.
             for i in numbers.indices {
-                let current = DialKitJSONValue.number(numbers[i].value)
+                let current = numbers[i].json
                 guard current == previous[i] || current == values[i] else { return conflict() }
-                guard case let .number(value) = values[i],
-                      SwiftLiteral.number(value, preferInteger: numbers[i].isInteger) != nil else {
+                guard numbers[i].replacement(for: values[i]) != nil else {
                     return skip("a coordinate can't be written as a Swift number")
                 }
             }
@@ -752,6 +750,16 @@ private final class Session {
 private struct NumberLiteral {
     let isInteger: Bool
     let value: Double
+    let json: DialKitJSONValue
+
+    func replacement(for new: DialKitJSONValue) -> String? {
+        switch new {
+        case let .number(number): return SwiftLiteral.number(number, preferInteger: isInteger)
+        case let .integer(number) where isInteger: return String(number)
+        case let .unsignedInteger(number) where isInteger: return String(number)
+        default: return nil
+        }
+    }
 
     init?(_ expression: ExprSyntax) {
         var inner = expression
@@ -766,12 +774,33 @@ private struct NumberLiteral {
             return nil
         }
         let text = inner.trimmedDescription.replacingOccurrences(of: "_", with: "")
-        let magnitude: Double?
-        if text.hasPrefix("0b") { magnitude = UInt64(text.dropFirst(2), radix: 2).map(Double.init) }
-        else if text.hasPrefix("0o") { magnitude = UInt64(text.dropFirst(2), radix: 8).map(Double.init) }
-        else { magnitude = Double(text) }
-        guard let magnitude, magnitude.isFinite else { return nil }
-        value = expression.is(PrefixOperatorExprSyntax.self) ? -magnitude : magnitude
+        let negative = expression.is(PrefixOperatorExprSyntax.self)
+        if isInteger {
+            let radix: Int
+            switch text.prefix(2) {
+            case "0x": radix = 16
+            case "0b": radix = 2
+            case "0o": radix = 8
+            default: radix = 10
+            }
+            let digits = text.dropFirst(radix == 10 ? 0 : 2)
+            guard let magnitude = UInt64(digits, radix: radix) else { return nil }
+            value = negative ? -Double(magnitude) : Double(magnitude)
+            if magnitude < 1 << 53 {
+                json = .number(value)
+            } else if negative {
+                guard let signed = Int64("-" + digits, radix: radix) else { return nil }
+                json = .integer(signed)
+            } else if let signed = Int64(exactly: magnitude) {
+                json = .integer(signed)
+            } else {
+                json = .unsignedInteger(magnitude)
+            }
+        } else {
+            guard let magnitude = Double(text), magnitude.isFinite else { return nil }
+            value = negative ? -magnitude : magnitude
+            json = .number(value)
+        }
     }
 }
 
