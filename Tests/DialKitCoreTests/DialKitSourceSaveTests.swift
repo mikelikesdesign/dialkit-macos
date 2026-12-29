@@ -107,6 +107,31 @@ final class DialKitSourceSaveTests: XCTestCase {
         XCTAssertFalse(state.hasSourceChanges)
     }
 
+    func testRoundedLiteralTracksSavesAcrossConfigureAndRelaunch() throws {
+        let key = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: "dialkit.versions." + key) }
+        let controls: [DialControl<Model>] = [.slider("radius", keyPath: \.radius, range: 0...1, step: 0.1)]
+        let initial = Model(radius: 0.34)
+        func launch() -> DialPanelState<Model> {
+            DialPanelState(name: "Card", initial: initial, controls: controls, persistKey: key)
+        }
+        let panel = launch()
+        XCTAssertFalse(panel.hasSourceChanges)
+        panel.setValue("radius", 0.6)
+        XCTAssertEqual(panel.sourceEdits().first?.old, .number(0.34))
+        panel.markSourceSaved(panel.sourceEdits())
+        panel.configure(initial: initial, controls: controls)
+        panel.setValue("radius", 0.3)
+        XCTAssertEqual(panel.sourceEdits().first?.old, .number(0.6))
+        panel.markSourceSaved(panel.sourceEdits())
+
+        let restored = launch()
+        restored.setValue("radius", 0.7)
+        XCTAssertEqual(restored.sourceEdits().first?.old, .number(0.3))
+        restored.configure(initial: Model(radius: 0.32), controls: controls)
+        XCTAssertEqual(restored.sourceEdits().first?.old, .number(0.32))
+    }
+
     func testSnapshotCarriesSaveDetails() throws {
         let state = DialPanelState(name: "Card", initial: Model(), controls: [])
         var panel = try XCTUnwrap(DialStore.shared.remoteSnapshot(appName: "Test").panels.first)

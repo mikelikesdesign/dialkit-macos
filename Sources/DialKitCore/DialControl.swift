@@ -149,6 +149,16 @@ package struct DialResolvedAction {
 package struct DialBinding<Value> {
     package let get: () -> Value
     package let set: (Value) -> Void
+    let baseline: Value
+}
+
+struct DialEditContext<Model> {
+    let defaults: Model
+    let baseline: Model
+
+    func field<Value>(_ key: KeyPath<Model, Value>) -> DialEditContext<Value> {
+        .init(defaults: defaults[keyPath: key], baseline: baseline[keyPath: key])
+    }
 }
 
 // Keep the key path and validation together. The UI, controller, reconfiguration
@@ -159,11 +169,11 @@ struct DialField<Model> {
     let matches: (Model) -> (Model) -> Bool
     let normalize: (inout Model, Model) -> Void
     let validateAssignment: Bool
-    let assign: (inout Model, Any, Model) -> Bool
+    let assign: (inout Model, Any, DialEditContext<Model>) -> Bool
     let reset: (inout Model, Model, Set<String>) -> Void
     let randomize: ((inout Model, Model) -> Void)?
     let resolve:
-        (@escaping () -> Model, @escaping (@escaping (inout Model) -> Bool) -> Void, Model) -> DialResolvedControlKind
+        (@escaping () -> Model, @escaping (@escaping (inout Model) -> Bool) -> Void, DialEditContext<Model>) -> DialResolvedControlKind
 }
 
 indirect enum DialControlNode<Model> {
@@ -197,7 +207,7 @@ indirect enum DialControlNode<Model> {
                 { state.values },
                 { edit in
                     state.edit(path: path, edit)
-                }, state.controlDefaults)
+                }, state.editContext)
             return .init(path: path, label: field.label, kind: kind)
         case let .group(path, label, collapsed, children):
             let items = children.map { $0.resolve(state: state, prefix: full(path)) }
@@ -216,12 +226,17 @@ public struct DialControl<Model> {
     static func field<Value: Equatable>(
         _ path: String, _ key: WritableKeyPath<Model, Value>, _ label: String?,
         normalize: @escaping (Value, Value) -> Value? = { value, _ in value },
+        normalizeEdit: ((Value, Value, DialEditContext<Value>) -> Value?)? = nil,
         fallbackValue: ((Value) -> Value)? = nil, validateAssignment: Bool = false,
         random: ((Value, Value) -> Value)? = nil,
         resolve: @escaping (DialBinding<Value>, Value) -> DialResolvedControlKind
     ) -> Self {
-        func write(_ model: inout Model, _ value: Value, _ fallback: Value) -> Bool {
-            guard let valid = normalize(value, fallback), valid != model[keyPath: key] else { return false }
+        func write(_ model: inout Model, _ value: Value, _ context: DialEditContext<Value>) -> Bool {
+            let current = model[keyPath: key]
+            let candidate: Value?
+            if let normalizeEdit { candidate = normalizeEdit(value, current, context) }
+            else { candidate = normalize(value, context.defaults) }
+            guard let valid = candidate, valid != current else { return false }
             model[keyPath: key] = valid
             return true
         }
@@ -238,7 +253,7 @@ public struct DialControl<Model> {
                         model[keyPath: key] = normalize(model[keyPath: key], initial) ?? fallbackValue?(initial) ?? initial
                     },
                     validateAssignment: validateAssignment,
-                    assign: { model, raw, defaults in
+                    assign: { model, raw, context in
                         let value: Value?
                         if let int = raw as? Int, Value.self == Double.self {
                             value = Double(int) as? Value
@@ -248,7 +263,7 @@ public struct DialControl<Model> {
                             value = raw as? Value
                         }
                         guard let value else { return false }
-                        return write(&model, value, defaults[keyPath: key])
+                        return write(&model, value, context.field(key))
                     },
                     reset: { model, defaults, locks in
                         guard !locks.isEmpty, Value.self == DialSpring.self || Value.self == DialTransition.self else {
@@ -273,17 +288,17 @@ public struct DialControl<Model> {
                         { model, defaults in
                             let initial = defaults[keyPath: key]
                             let value = generate(model[keyPath: key], initial)
-                            _ = write(&model, value, initial)
+                            _ = write(&model, value, .init(defaults: initial, baseline: initial))
                         }
                     },
-                    resolve: { read, edit, defaults in
-                        let initial = defaults[keyPath: key]
+                    resolve: { read, edit, context in
+                        let field = context.field(key)
                         return resolve(
                             .init(
                                 get: { read()[keyPath: key] },
                                 set: { value in
-                                    edit { write(&$0, value, initial) }
-                                }), initial)
+                                    edit { write(&$0, value, field) }
+                                }, baseline: field.baseline), field.defaults)
                     }
                 )))
     }
@@ -299,20 +314,30 @@ public struct DialControl<Model> {
             let step = value <= 1 ? 0.01 : value <= 10 ? 0.1 : value <= 100 ? 1.0 : 10.0
             return DialAxis(0...(value <= 1 ? 1 : value * 3), step: Value.self == Int.self ? max(1, step) : step)
         }
+        // Inferred limits guide edits, but a new default must not quantize
+        // stored versions. Keep the original selection reachable during a drag.
+        func editAxis(_ initial: Value, _ baseline: Value, _ current: Value) -> DialAxis {
+            let limits = axis(initial)
+            let lower = min(limits.range.lowerBound, baseline.dialDoubleValue, current.dialDoubleValue)
+            let upper = max(limits.range.upperBound, baseline.dialDoubleValue, current.dialDoubleValue)
+            return DialAxis(lower...upper, step: limits.step)
+        }
         return field(
             path, keyPath, label,
-            normalize: { value, initial in
+            normalize: { value, _ in value.dialDoubleValue.isFinite ? value : nil },
+            normalizeEdit: { value, current, context in
                 guard value.dialDoubleValue.isFinite else { return nil }
-                if value == initial { return value }
-                return Value(dialDoubleValue: axis(initial).snap(value.dialDoubleValue))
+                if value == context.defaults || value == context.baseline { return value }
+                let limits = editAxis(context.defaults, context.baseline, current)
+                return Value(dialDoubleValue: limits.snap(value.dialDoubleValue))
             }, random: { _, initial in Value(dialDoubleValue: axis(initial).sample()) }
         ) { binding, initial in
-            let limits = axis(initial)
+            let limits = editAxis(initial, binding.baseline, binding.get())
             return .slider(
                 .init(
                     range: limits.range, step: limits.step, unit: unit, numericType: Value.self == Float.self ? .float : .double,
                     get: { binding.get().dialDoubleValue },
-                    set: { if $0.isFinite { binding.set(Value(dialDoubleValue: limits.snap($0))) } }))
+                    set: { if $0.isFinite { binding.set(Value(dialDoubleValue: $0)) } }))
         }
     }
 

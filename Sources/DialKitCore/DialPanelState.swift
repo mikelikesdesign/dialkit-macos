@@ -2,6 +2,55 @@ import Combine
 import Foundation
 import DialkitmacOSProtocol
 
+// A stepped control can display 0.3 for a literal of 0.34. Only the literal
+// is a safe comparison for source writes. Keep the normalized value for reset.
+private struct SourceNumbers: Codable, Equatable {
+    var declared: [[String]: Double] = [:]
+    var written: Set<[String]> = []
+
+    init<Model: Encodable & Equatable>(_ initial: Model, normalized: Model) {
+        guard initial != normalized,
+              let raw = DialKitJSONValue(encoding: initial),
+              let effective = DialKitJSONValue(encoding: normalized) else { return }
+        func collect(_ raw: DialKitJSONValue, _ effective: DialKitJSONValue, path: [String]) {
+            switch (raw, effective) {
+            case let (.number(literal), .number(value)) where literal != value:
+                declared[path] = literal
+            case let (.object(fields), .object(defaults)):
+                for (key, value) in fields {
+                    if let other = defaults[key] { collect(value, other, path: path + [key]) }
+                }
+            default: break
+            }
+        }
+        collect(raw, effective, path: [])
+    }
+
+    func expected(_ old: DialKitJSONValue, changingTo new: DialKitJSONValue, path: [String]) -> DialKitJSONValue {
+        // Leave unchanged siblings alone so saving one field cannot rewrite
+        // another field just because its display value was rounded.
+        guard !declared.isEmpty, old != new else { return old }
+        if let literal = declared[path], !written.contains(path) { return .number(literal) }
+        guard case var .object(fields) = old, case let .object(updates) = new else { return old }
+        for (key, value) in updates {
+            if let previous = fields[key] {
+                fields[key] = expected(previous, changingTo: value, path: path + [key])
+            }
+        }
+        return .object(fields)
+    }
+
+    mutating func acknowledge(_ edits: [DialKitSourceEdit]) {
+        guard !declared.isEmpty else { return }
+        for edit in edits {
+            for relative in edit.savedPaths ?? [[]] {
+                let path = [edit.key] + relative
+                if declared[path] != nil { written.insert(path) }
+            }
+        }
+    }
+}
+
 public final class DialPanelState<Model: Codable & Equatable>: ObservableObject, Identifiable {
     public let id: UUID
     public let shortcuts: [String: String]
@@ -59,7 +108,9 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     }
 
     @Published public private(set) var lockedPaths = Set<String>()
-    var controlDefaults: Model { sourceDefaults }
+    var editContext: DialEditContext<Model> {
+        .init(defaults: sourceDefaults, baseline: selectedSnapshot ?? values)
+    }
     private var selectedSnapshot: Model?
     private var selectedThumbnail: Data?
     private var baseValues: Model
@@ -67,6 +118,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     private var sourceDefaults: Model
     /// The initial value the code passed, to tell a real change apart from a repeat configure.
     private var codeInitial: Model
+    private var sourceNumbers: SourceNumbers
     /// Where this panel was created in your code (`#filePath` and `#line`), recorded
     /// automatically so the inspector's Save changes knows which file to update.
     public let sourceFile: String
@@ -155,6 +207,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         self.baseValues = dialCopyModel(normalizedInitial)
         self.sourceDefaults = dialCopyModel(normalizedInitial)
         self.codeInitial = dialCopyModel(normalizedInitial)
+        self.sourceNumbers = SourceNumbers(initial, normalized: normalizedInitial)
         self.presets = []
         self.activePresetID = nil
         self.onAction = onAction
@@ -202,7 +255,9 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
                 field.normalize(&normalized, field.validateAssignment ? codeInitial : initial)
             }
             // A repeat configure (e.g. onAppear) must preserve saves since launch.
-            if normalized != codeInitial {
+            let numbers = SourceNumbers(initial, normalized: normalized)
+            if normalized != codeInitial || numbers.declared != sourceNumbers.declared {
+                sourceNumbers = numbers
                 oldDefaults = sourceDefaults
                 defaults = normalized
             }
@@ -376,6 +431,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         // A save may precede recompilation. Preserve both baselines until
         // the build catches up, even if the old binary is launched again.
         var savedDefaults: Model?
+        var sourceNumbers: SourceNumbers?
     }
 
     private func persistVersions() {
@@ -387,7 +443,8 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             baseName: persistPresets ? baseVersionName : "V1",
             selectedSnapshot: persistPresets && hasEdits ? selectedSnapshot : nil,
             defaults: codeInitial,
-            savedDefaults: sourceDefaults == codeInitial ? nil : sourceDefaults
+            savedDefaults: sourceDefaults == codeInitial ? nil : sourceDefaults,
+            sourceNumbers: sourceNumbers.declared.isEmpty ? nil : sourceNumbers
         )
         guard let data = try? JSONEncoder().encode(archive) else { return }
         storage.set(data, forKey: persistenceKey)
@@ -403,7 +460,8 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
               let data = storage.data(forKey: persistenceKey),
               let archive = try? JSONDecoder().decode(VersionsArchive.self, from: data),
               Set(archive.presets.map(\.id)).count == archive.presets.count else { return }
-        let sameBuild = archive.defaults == codeInitial
+        let sameBuild = archive.defaults == codeInitial && (archive.sourceNumbers?.declared ?? [:]) == sourceNumbers.declared
+        if sameBuild, let numbers = archive.sourceNumbers { sourceNumbers = numbers }
         if sameBuild, let saved = archive.savedDefaults {
             sourceDefaults = dialCopyModel(saved)
         }
@@ -477,6 +535,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     package func sourceEdits() -> [DialKitSourceEdit] {
         dialKitSourceEdits(values: values, defaults: sourceDefaults).map { edit in
             var edit = edit
+            edit.old = sourceNumbers.expected(edit.old, changingTo: edit.new, path: [edit.key])
             edit.presetID = activePresetID
             return edit
         }
@@ -494,6 +553,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         }
         guard !edits.isEmpty, let merged = applyingEdits(to: sourceDefaults) else { return }
         sourceDefaults = merged
+        sourceNumbers.acknowledge(edits)
         // Switching already kept the outgoing edits. Only advance the current
         // version's baseline for fields actually written from this selection.
         if edits.allSatisfy({ $0.presetID == activePresetID }),
@@ -575,7 +635,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         }
         let input = flattened(changes, prefix: "")
         for (path, field) in fields {
-            if let raw = input[path], field.assign(&updated, raw, sourceDefaults) { changed = true }
+            if let raw = input[path], field.assign(&updated, raw, editContext) { changed = true }
         }
         if changed {
             values = updated
