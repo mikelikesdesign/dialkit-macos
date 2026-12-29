@@ -119,6 +119,7 @@ public struct DialClip: Equatable, Codable {
 
     public func sample(at time: Double, wrapped: Double = 0, ended: Bool = false) -> DialClipSample {
         let elapsed = time - at + (loop ? wrapped : 0)
+        let timelineTime = time + (loop ? wrapped : 0)
         func phase(delay: Double = 0, length: Double) -> Double {
             let t = elapsed - delay
             // Compare in timeline coordinates before subtracting offsets, which
@@ -141,13 +142,15 @@ public struct DialClip: Equatable, Codable {
             current = [:]
             for (key, track) in props {
                 let t = phase(delay: track.delay, length: track.length(inheriting: transition))
-                let result = sequence(track.steps, start: ["value": track.from], time: t)
+                let result = sequence(track.steps, start: ["value": track.from], time: t,
+                                      timelineTime: timelineTime, delay: track.delay, cycle: max(0, elapsed - track.delay - t))
                 start[key] = track.from
                 end[key] = result.end["value"]
                 current[key] = result.current["value"]
             }
         } else if !steps.isEmpty {
-            let result = sequence(steps, start: from, time: local)
+            let result = sequence(steps, start: from, time: local, timelineTime: timelineTime,
+                                  delay: 0, cycle: max(0, elapsed - local))
             current = result.current
             end = result.end
             index = result.index
@@ -161,17 +164,22 @@ public struct DialClip: Equatable, Codable {
             loop: loop, transition: steps.isEmpty && props.isEmpty ? transition.retimed(to: length) : nil)
     }
 
-    private func sequence(_ steps: [DialStep], start: [String: Double], time: Double)
+    private func sequence(_ steps: [DialStep], start: [String: Double], time: Double,
+                          timelineTime: Double, delay: Double, cycle: Double)
         -> (current: [String: Double], end: [String: Double], index: Int)
     {
         var offset = 0.0, previous = start, current = start, index = 0
+        var local = time
         for (i, step) in steps.enumerated() {
             let duration = step.length(inheriting: transition)
             // Accumulate boundaries in the same order as length(inheriting:).
             let end = offset + duration
-            if time >= offset {
-                if time < end {
-                    let fraction = (step.transition ?? transition).fraction((time - offset) / duration)
+            // Subtracting a start or delay can put an exact step boundary
+            // just inside the preceding spring. Keep adjacent frames distinct.
+            if i > 0, timelineTime == at + (delay + (cycle + offset)) { local = offset }
+            if local >= offset {
+                if local < end {
+                    let fraction = (step.transition ?? transition).fraction((local - offset) / duration)
                     current = interpolate(previous, step.to, fraction)
                 }
                 index = i
@@ -179,7 +187,7 @@ public struct DialClip: Equatable, Codable {
             previous.merge(step.to) { _, next in next }
             offset = end
         }
-        return (time >= offset ? previous : current, previous, index)
+        return (local >= offset ? previous : current, previous, index)
     }
 
     private func interpolate(_ start: [String: Double], _ end: [String: Double], _ fraction: Double) -> [String: Double] {

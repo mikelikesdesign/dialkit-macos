@@ -261,6 +261,28 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(tracks.sample(at: 0.2, wrapped: 0.3).current["x"], 2)
     }
 
+    func testInternalSpringBoundariesUseTimelineCoordinates() {
+        let spring = DialTransition.spring(.time(duration: 0.2, bounce: 0.4))
+        let steps = [DialStep(duration: 0.2, to: ["value": 100]), DialStep(duration: 1, to: ["value": 200])]
+        let clip = DialClip(at: 0.8, from: ["value": 0], transition: spring, steps: steps)
+        let prior = clip.sample(at: Double(1).nextDown)
+        XCTAssertEqual(prior.step, 0)
+        XCTAssertNotEqual(prior.current["value"], 100)
+        XCTAssertEqual(clip.sample(at: 1).step, 1)
+        XCTAssertEqual(clip.sample(at: 1).current["value"], 100)
+        XCTAssertEqual(clip.sample(at: 1.01).step, 1)
+        let tracks = DialClip(at: 0.4, transition: spring, props: [
+            "x": .init(delay: 0.4, from: 0, steps: steps)
+        ])
+        XCTAssertNotEqual(tracks.sample(at: Double(1).nextDown).current["x"], 100)
+        XCTAssertEqual(tracks.sample(at: 1).current["x"], 100)
+        var looping = clip
+        looping.loop = true
+        XCTAssertEqual(looping.sample(at: 1).step, 1)
+        XCTAssertEqual(looping.sample(at: 1, wrapped: looping.length).current["value"], 100)
+        XCTAssertEqual(looping.sample(at: 1 + looping.length).step, 1)
+    }
+
     func testSpringSequencesLandExactlyOnTargetsAtCompletion() {
         let spring = DialTransition.spring(.time(duration: 0.5, bounce: 0.8))
         let steps = [DialStep(duration: 0.2, to: ["value": 0]), DialStep(duration: 0.5, to: ["value": 100])]

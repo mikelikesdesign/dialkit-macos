@@ -124,8 +124,13 @@ public final class SourceSaver {
         let session = Session(saver: self)
         var results: [SourceSaveResult] = []
 
-        var typeName = Self.simpleTypeName(request.type ?? "")
-        session.modelQualifier = Self.enclosingTypes(request.type ?? "")
+        let runtime = Self.typePath(request.type ?? "")
+        var typeName = runtime?.name ?? ""
+        // Reflection includes the module. Local types may include synthetic
+        // context names which don't appear in source.
+        let runtimeScopes = runtime?.qualifier
+        var modelQualifier = runtimeScopes.map { Array($0.dropFirst()) }
+        if request.type?.contains("(") == true { modelQualifier = nil }
         var siteFile: ParsedFile?
         var initialCall: FunctionCallExprSyntax?
         var timeline: ExprSyntax?
@@ -150,19 +155,28 @@ public final class SourceSaver {
                     timeline = call.arguments.first { $0.label?.text == "clips" }?.expression
                     if timeline == nil { initialProblem = "missing timeline clips" }
                 } else if let call = sites.first {
-                    let initial = call.arguments.first(where: { $0.label?.text == "initial" })?.expression
-                    if let declared = Self.modelTypeName(of: call, initial: initial) {
-                        if !typeName.isEmpty, declared != typeName {
-                            initialProblem = "the panel at \(url.lastPathComponent):\(request.line ?? 0) uses `\(declared)`, not `\(typeName)`"
+                    if let initial = call.arguments.first(where: { $0.label?.text == "initial" })?.expression
+                        .as(FunctionCallExprSyntax.self), Self.isInitializer(initial) {
+                        initialCall = initial
+                        // Check both the generic argument and the actual constructor.
+                        // A matching leaf name alone cannot distinguish Old.Config from New.Config.
+                        for name in Self.modelTypes(of: call, initial: initial) {
+                            guard let declared = Self.typePath(name),
+                                  typeName.isEmpty || declared.name == typeName else {
+                                initialProblem = "the panel's model type changed. Rebuild before saving"
+                                break
+                            }
+                            typeName = declared.name
+                            if let scopes = declared.qualifier {
+                                if let expected = modelQualifier, scopes != expected && scopes != runtimeScopes {
+                                    initialProblem = "the panel's model type changed. Rebuild before saving"
+                                    break
+                                }
+                                if modelQualifier == nil { modelQualifier = scopes }
+                            }
                         }
-                        typeName = declared
-                    }
-                    if let initial, initialProblem == nil {
-                        if let initialAsCall = initial.as(FunctionCallExprSyntax.self) {
-                            initialCall = initialAsCall
-                        } else {
-                            initialProblem = "the panel's initial value isn't a `Model(...)` call, so DialKit can't tell where to write"
-                        }
+                    } else {
+                        initialProblem = "the panel's initial value isn't a model initializer, so DialKit can't tell where to write"
                     }
                 } else {
                     initialProblem = "couldn't find the DialPanelState call at \(url.lastPathComponent):\(request.line ?? 0)"
@@ -195,7 +209,7 @@ public final class SourceSaver {
             }
             results += session.writeDefault(edit.new, old: edit.old, property: edit.key, ofType: typeName,
                                             preferring: siteFile, key: edit.key, path: edit.key,
-                                            qualifier: session.modelQualifier)
+                                            qualifier: modelQualifier, context: initialCall)
         }
 
         let written = session.commit()
@@ -261,24 +275,8 @@ public final class SourceSaver {
 
     // MARK: - Syntax helpers
 
-    /// The types a model is nested in, from `String(reflecting:)` such as
-    /// `MyApp.Settings.Config` → `["Settings"]`. The first component is the module.
-    static func enclosingTypes(_ name: String) -> [String]? {
-        let withoutGenerics = name.split(separator: "<").first.map(String.init) ?? name
-        guard !withoutGenerics.contains("(") else { return nil }
-        let parts = withoutGenerics.split(separator: ".").map(String.init)
-        guard parts.count >= 2 else { return nil }
-        return Array(parts.dropFirst().dropLast())
-    }
-
-    static func simpleTypeName(_ name: String) -> String {
-        let withoutGenerics = name.split(separator: "<").first.map(String.init) ?? name
-        return withoutGenerics.split(separator: ".").last.map(String.init) ?? withoutGenerics
-    }
-
-    // Child constructors name their scopes directly, unlike the module-prefixed
-    // runtime type of the root. Dots in generic arguments are not scopes.
-    static func childType(_ type: String) -> (name: String, qualifier: [String]?)? {
+    // Dots in generic arguments are not scopes of the model itself.
+    static func typePath(_ type: String) -> (name: String, qualifier: [String]?)? {
         var depth = 0
         var path = ""
         for character in type {
@@ -292,17 +290,28 @@ public final class SourceSaver {
         return (name, parts.count > 1 ? Array(parts.dropLast()) : nil)
     }
 
-    /// The model type a panel call names, from `DialPanelState<Model>(...)` or `initial: Model(...)`.
-    static func modelTypeName(of call: FunctionCallExprSyntax, initial: ExprSyntax?) -> String? {
+    // A factory's arguments need not map to properties of the resulting value.
+    static func isInitializer(_ call: FunctionCallExprSyntax) -> Bool {
         let called = call.calledExpression.trimmedDescription
-        if let open = called.firstIndex(of: "<"), let close = called.lastIndex(of: ">"), open < close {
-            return simpleTypeName(String(called[called.index(after: open)..<close]).trimmingCharacters(in: .whitespaces))
+        if called.hasPrefix(".") { return called == ".init" }
+        if called.hasSuffix(".init") { return true }
+        return typePath(called)?.name.first?.isUppercase == true
+    }
+
+    static func modelTypes(of call: FunctionCallExprSyntax, initial: FunctionCallExprSyntax) -> [String] {
+        var names: [String] = []
+        let annotation = call.parent?.as(InitializerClauseSyntax.self)?.parent?
+            .as(PatternBindingSyntax.self)?.typeAnnotation?.type.trimmedDescription
+        for panel in [call.calledExpression.trimmedDescription, annotation].compactMap({ $0 }) {
+            if let open = panel.firstIndex(of: "<"), let close = panel.lastIndex(of: ">"), open < close,
+               panel[..<open].split(separator: ".").last == "DialPanelState" {
+                names.append(String(panel[panel.index(after: open)..<close]))
+            }
         }
-        guard let initialCall = initial?.as(FunctionCallExprSyntax.self) else { return nil }
-        var name = initialCall.calledExpression.trimmedDescription
-        if name.hasSuffix(".init") { name = String(name.dropLast(5)) }
-        guard let first = name.first, first.isUppercase, name != "Self" else { return nil }
-        return simpleTypeName(name)
+        let called = initial.calledExpression.trimmedDescription
+        let name = called.hasSuffix(".init") ? String(called.dropLast(5)) : called
+        if !name.isEmpty && name != "Self" { names.append(name) }
+        return names
     }
 
     /// A multi-line call can report the line of its last argument on some toolchains.
@@ -336,8 +345,6 @@ private final class Session {
     private var replacements: [URL: [Replacement]] = [:]
     private var projectFiles: [URL]?
     private var typeCache: [String: TypeLookup] = [:]
-    /// Where the panel's model type is nested, so `Settings.Config` isn't confused with `Badge.Config`.
-    var modelQualifier: [String]?
 
     init(saver: SourceSaver) {
         self.saver = saver
@@ -359,8 +366,31 @@ private final class Session {
         case ambiguous([String])
     }
 
-    func lookup(type name: String, preferring preferred: ParsedFile?, qualifier: [String]? = nil) -> TypeLookup {
-        let cacheKey = ((qualifier ?? []) + [name]).joined(separator: ".")
+    // An unqualified name can refer to a type declared in an enclosing
+    // scope (including an extension in a different file), then at top level.
+    func lookup(type name: String, preferring preferred: ParsedFile?, qualifier: [String]?,
+                context: FunctionCallExprSyntax?) -> TypeLookup {
+        if let qualifier { return lookup(type: name, preferring: preferred, in: qualifier) }
+        var scope: [String] = []
+        var ancestor = context?.parent
+        while let node = ancestor {
+            if let type = node.as(StructDeclSyntax.self) { scope.insert(type.name.text, at: 0) }
+            if let type = node.as(ClassDeclSyntax.self) { scope.insert(type.name.text, at: 0) }
+            if let type = node.as(EnumDeclSyntax.self) { scope.insert(type.name.text, at: 0) }
+            if let ext = node.as(ExtensionDeclSyntax.self) {
+                scope.insert(contentsOf: ext.extendedType.trimmedDescription.split(separator: ".").map(String.init), at: 0)
+            }
+            ancestor = node.parent
+        }
+        while !scope.isEmpty {
+            let result = lookup(type: name, preferring: preferred, in: scope)
+            if case .missing = result { scope.removeLast() } else { return result }
+        }
+        return lookup(type: name, preferring: preferred, in: [])
+    }
+
+    func lookup(type name: String, preferring preferred: ParsedFile?, in qualifier: [String]) -> TypeLookup {
+        let cacheKey = (qualifier + [name]).joined(separator: ".")
         if let preferred, let members = Self.members(of: name, in: preferred.tree, qualifier: qualifier), members.count == 1 {
             return .found(preferred, members[0])
         }
@@ -385,11 +415,10 @@ private final class Session {
         return result
     }
 
-    /// Declarations of `name`; with a qualifier, only those nested exactly in those types.
-    static func members(of name: String, in tree: SourceFileSyntax, qualifier: [String]? = nil) -> [MemberBlockSyntax]? {
+    static func members(of name: String, in tree: SourceFileSyntax, qualifier: [String]) -> [MemberBlockSyntax]? {
         let finder = TypeFinder(name: name)
         finder.walk(tree)
-        let found = finder.found.filter { qualifier == nil || $0.enclosing == qualifier! }.map(\.members)
+        let found = finder.found.filter { $0.enclosing == qualifier }.map(\.members)
         return found.isEmpty ? nil : found
     }
 
@@ -411,8 +440,8 @@ private final class Session {
 
     func writeDefault(_ new: DialKitJSONValue, old: DialKitJSONValue, property: String, ofType typeName: String,
                       preferring preferred: ParsedFile?, key: String, path: String,
-                      qualifier: [String]? = nil) -> [SourceSaveResult] {
-        switch lookup(type: typeName, preferring: preferred, qualifier: qualifier) {
+                      qualifier: [String]?, context: FunctionCallExprSyntax?) -> [SourceSaveResult] {
+        switch lookup(type: typeName, preferring: preferred, qualifier: qualifier, context: context) {
         case .missing:
             return [SourceSaveResult(key: key, path: path, saved: false,
                                reason: "couldn't find `\(typeName)` in your code")]
@@ -511,7 +540,7 @@ private final class Session {
             let changed = newFields.keys.sorted().filter { newFields[$0] != oldFields[$0] }
             if changed.isEmpty { return [] }
 
-            guard let call = expression.as(FunctionCallExprSyntax.self) else {
+            guard let call = expression.as(FunctionCallExprSyntax.self), SourceSaver.isInitializer(call) else {
                 return skip("its value in code is computed, so DialKit can't edit it")
             }
             let called = call.calledExpression.trimmedDescription
@@ -521,7 +550,7 @@ private final class Session {
             } else {
                 typeName = called.hasSuffix(".init") ? String(called.dropLast(5)) : called
             }
-            let childType = typeName.flatMap(SourceSaver.childType)
+            let childType = typeName.flatMap(SourceSaver.typePath)
             var results: [SourceSaveResult] = []
             for field in changed {
                 let fieldPath = path + "." + field
@@ -533,7 +562,7 @@ private final class Session {
                 } else if let childType {
                     results += writeDefault(fieldNew, old: fieldOld, property: field, ofType: childType.name,
                                             preferring: file, key: key, path: fieldPath,
-                                            qualifier: childType.qualifier).map { $0.under([field]) }
+                                            qualifier: childType.qualifier, context: call).map { $0.under([field]) }
                 } else {
                     results.append(SourceSaveResult(key: key, path: fieldPath, saved: false,
                                               reason: "couldn't tell which type its value creates"))

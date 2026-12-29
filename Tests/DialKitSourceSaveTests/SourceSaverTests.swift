@@ -408,6 +408,69 @@ final class SourceSaverTests: XCTestCase {
         XCTAssertTrue(try read("Config.swift").contains("https://example.com"))
     }
 
+    func testUnqualifiedChildUsesLexicalScopeInsteadOfUnrelatedLocalType() throws {
+        let file = try write("Panel.swift", """
+        enum Preview { struct Style { var radius = 8 } }
+        struct Card { var style = Style() }
+        let p = DialPanelState(name: "Card", initial: Card(), controls: [])
+        """)
+        let original = try read("Panel.swift")
+        let edit = DialKitSourceEdit(key: "style", old: .object(["radius": .number(8)]),
+                                    new: .object(["radius": .number(10)]))
+        XCTAssertEqual(apply(file: file, line: 3, type: "Demo.Card", [edit]).results.map(\.saved), [false])
+        try write("Style.swift", "struct Style { var radius = 8 }")
+        XCTAssertEqual(apply(file: file, line: 3, type: "Demo.Card", [edit]).files, ["Style.swift"])
+        XCTAssertEqual(try read("Style.swift"), "struct Style { var radius = 10 }")
+        XCTAssertEqual(try read("Panel.swift"), original)
+
+        // A nested type in scope takes precedence over the top-level one.
+        try write("Detail.swift", "extension Card { struct Style { var radius = 8 } }")
+        XCTAssertEqual(apply(file: file, line: 3, type: "Demo.Card", [edit]).files, ["Detail.swift"])
+        XCTAssertEqual(try read("Detail.swift"), "extension Card { struct Style { var radius = 10 } }")
+        XCTAssertEqual(try read("Panel.swift"), original)
+    }
+
+    func testChangedRootQualifierRejectsArgumentsAndDefaults() throws {
+        let model = "enum Old { struct Config { var count = 1 } }"
+        try write("Model.swift", model)
+        let edit = DialKitSourceEdit(key: "count", old: .number(1), new: .number(4))
+        for call in [
+            #"DialPanelState(name: "C", initial: New.Config(count: 1), controls: [])"#,
+            #"DialPanelState(name: "C", initial: New.Config(), controls: [])"#,
+            #"DialPanelState<New.Config>(name: "C", initial: .init(count: 1), controls: [])"#,
+            #"DialPanelState<Old.Config>(name: "C", initial: New.Config(count: 1), controls: [])"#,
+            #"DialPanelState<New.Config> = .init(name: "C", initial: .init(count: 1), controls: [])"#
+        ] {
+            let source = (call.contains(" = .init") ? "let p: " : "let p = ") + call
+            let file = try write("Panel.swift", source)
+            let outcome = apply(file: file, line: 1, type: "Demo.Old.Config", [edit])
+            XCTAssertEqual(outcome.results.map(\.saved), [false], call)
+            XCTAssertEqual(try read("Panel.swift"), source)
+            XCTAssertEqual(try read("Model.swift"), model)
+        }
+        let file = try write("Panel.swift", #"let p = DialPanelState<Old.Config>(name: "C", initial: .init(count: 1), controls: [])"#)
+        XCTAssertEqual(apply(file: file, line: 1, type: "Demo.Old.Config", [edit]).results.map(\.saved), [true])
+    }
+
+    func testFactoriesCannotBeSavedAsInitializers() throws {
+        let edit = DialKitSourceEdit(key: "width", old: .number(10), new: .number(30))
+        for initial in ["makeCard(width: 10)", "Card.make(width: 10)", ".make(width: 10)", "makeCard()"] {
+            let source = """
+            struct Card { var width = 10 }
+            let panel = DialPanelState<Card>(name: "C", initial: \(initial), controls: [])
+            """
+            let file = try write("Panel.swift", source)
+            XCTAssertEqual(apply(file: file, line: 2, type: "Demo.Card", [edit]).results.map(\.saved), [false])
+            XCTAssertEqual(try read("Panel.swift"), source)
+        }
+        let source = #"let p = DialPanelState(name: "C", initial: Card(style: makeStyle(width: 10), width: 10), controls: [])"#
+        let file = try write("Panel.swift", source)
+        let child = DialKitSourceEdit(key: "style", old: .object(["width": .number(10)]),
+                                     new: .object(["width": .number(30)]))
+        XCTAssertEqual(apply(file: file, line: 1, type: "Demo.Card", [child, edit]).results.map(\.saved), [false, true])
+        XCTAssertTrue(try read("Panel.swift").contains("makeStyle(width: 10), width: 30"))
+    }
+
     func testQualifiedChildDoesNotWriteAnUnrelatedLocalDefault() throws {
         let view = try write("Card.swift", """
         struct Style { var radius = 8 }
