@@ -84,6 +84,38 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(restored.values.width, 55)
     }
 
+    func testSavingSmallerDefaultPreservesOtherInferredSliderVersions() throws {
+        let key = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: "dialkit.versions." + key) }
+        let inferred: [DialControl<Values>] = [.slider("width", keyPath: \.width)]
+        func launch(_ width: Double) -> DialPanelState<Values> {
+            DialPanelState(name: "Test", initial: Values(width: width), controls: inferred, persistKey: key)
+        }
+        let panel = launch(10)
+        panel.savePreset(named: "Large")
+        let large = try XCTUnwrap(panel.activePresetID)
+        panel.setValue("width", 25.5)
+        panel.clearActivePreset()
+        panel.setValue("width", 1)
+        panel.markSourceSaved(panel.sourceEdits())
+
+        let restored = launch(10)
+        XCTAssertEqual(restored.presets.first?.values.width, 25.5)
+        restored.configure(controls: inferred)
+        XCTAssertEqual(restored.presets.first?.values.width, 25.5)
+        let rebuilt = launch(1)
+        rebuilt.loadPreset(id: large)
+        XCTAssertEqual(rebuilt.values.width, 25.5)
+        guard case let .slider(slider) = rebuilt.resolvedControls()[0].kind else { return XCTFail() }
+        XCTAssertTrue(slider.range.contains(25.5))
+        slider.set(20)
+        XCTAssertEqual(rebuilt.values.width, 20)
+        rebuilt.setValue("width", 25.5)
+        XCTAssertEqual(rebuilt.values.width, 25.5)
+        rebuilt.reset()
+        XCTAssertEqual(rebuilt.values.width, 1)
+    }
+
     func testResetUsesCurrentLimitsWithoutChangingSourceDefaults() {
         let panel = DialPanelState(name: "Test", initial: Values(width: 80), controls: controls)
         panel.configure(controls: [.slider("width", keyPath: \.width, range: 0...10)])
@@ -213,6 +245,20 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(panel.values.trail, stroke)
         panel.unregisterCanvas(owners[1], for: path)
         XCTAssertNil(box.remoteSnapshot.pathCanvases)
+    }
+
+    func testLoopRestartsAtDecimalBoundariesWithoutSnappingNearbyFrames() {
+        let clip = DialClip(at: 0.4, duration: 0.1, from: ["x": 0], to: ["x": 100], loop: true)
+        XCTAssertEqual(clip.sample(at: 0.5).progress, 0)
+        XCTAssertEqual(clip.sample(at: 1).progress, 0)
+        XCTAssertEqual(clip.sample(at: 0.5, ended: true).progress, 1)
+        XCTAssertGreaterThan(clip.sample(at: 0.499999).progress, 0.99)
+        XCTAssertGreaterThan(clip.sample(at: 0.500001).progress, 0)
+        let tracks = DialClip(at: 0.1, loop: true, props: [
+            "x": DialTrack(delay: 0.3, from: 2, to: 10, duration: 0.1)
+        ])
+        XCTAssertEqual(tracks.sample(at: 0.5).current["x"], 2)
+        XCTAssertEqual(tracks.sample(at: 0.2, wrapped: 0.3).current["x"], 2)
     }
 
     func testSpringSequencesLandExactlyOnTargetsAtCompletion() {

@@ -125,7 +125,12 @@ public struct DialClip: Equatable, Codable {
             // can round a completed spring just below its final fraction.
             if (!loop || ended) && time >= at + (delay + length) { return length }
             guard t > 0, length > 0 else { return 0 }
-            return loop && !ended ? t.truncatingRemainder(dividingBy: length) : min(t, length)
+            guard loop && !ended else { return min(t, length) }
+            let remainder = t.truncatingRemainder(dividingBy: length)
+            // Offset subtraction can put an exact boundary on either side of
+            // the wrap. Only snap within the rounding error of the time inputs.
+            let tolerance = min(length / 4, time.ulp + at.ulp + wrapped.ulp + delay.ulp + t.ulp)
+            return min(remainder, length - remainder) <= tolerance ? 0 : remainder
         }
         let local = phase(length: length)
         var start = from, end = to, index = 0

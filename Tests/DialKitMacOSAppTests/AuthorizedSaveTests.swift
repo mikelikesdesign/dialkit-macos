@@ -10,6 +10,42 @@ import DialkitmacOSSourceSave
 final class AuthorizedSaveTests: XCTestCase {
     struct Config: Codable, Equatable { var radius = 1 }
 
+    func testRoundedSliderChecksTheOriginalLiteralAndPreservesManualEdits() throws {
+        struct Style: Codable, Equatable { var width = 0.34; var height = 0.26 }
+        struct Card: Codable, Equatable { var style = Style() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Card.swift")
+        let source = #"let p = DialPanelState(name: "Card", initial: Card(style: Style(width: 0.34, height: 0.26)), controls: [])"#
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let panel = DialPanelState(name: "Card", initial: Card(), controls: [
+            .slider("width", keyPath: \.style.width, range: 0...1, step: 0.1),
+            .slider("height", keyPath: \.style.height, range: 0...1, step: 0.1)
+        ])
+        func save() -> SourceSaver.Outcome {
+            let edits = panel.sourceEdits()
+            let result = SourceSaver(root: folder).apply(.init(file: file.path, line: 1, type: "Card", edits: edits))
+            panel.markSourceSaved(result.savedEdits(from: edits))
+            return result
+        }
+        XCTAssertEqual(panel.values.style.width, 0.3)
+        XCTAssertFalse(panel.hasSourceChanges)
+        panel.setValue("width", 0.6)
+        XCTAssertEqual(save().results.filter(\.saved).map(\.path), ["style.width"])
+        XCTAssertFalse(panel.hasSourceChanges)
+        let saved = source.replacingOccurrences(of: "0.34", with: "0.6")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), saved)
+
+        // Both numbers round to 0.3. The second one was typed in Xcode.
+        let manual = saved.replacingOccurrences(of: "0.26", with: "0.28")
+        try manual.write(to: file, atomically: true, encoding: .utf8)
+        panel.setValue("height", 0.8)
+        XCTAssertEqual(save().results.map(\.saved), [false])
+        XCTAssertTrue(panel.hasSourceChanges)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), manual)
+    }
+
     func testPartialNestedSaveKeepsResetAndDraftInSync() throws {
         struct Style: Codable, Equatable { var width = 10; var height = 20 }
         struct Card: Codable, Equatable { var style = Style() }
