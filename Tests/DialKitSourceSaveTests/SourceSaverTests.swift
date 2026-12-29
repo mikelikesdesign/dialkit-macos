@@ -455,6 +455,18 @@ final class SourceSaverTests: XCTestCase {
         XCTAssertEqual(files, ["App/Model.swift"])
     }
 
+    func testLargeIntegerWritesStayIntegralAndOverflowIsSkipped() throws {
+        let source = "let p = DialPanelState(name: \"Model\", initial: Model(seed: 1, offset: -1, count: 2), controls: [])"
+        let file = try write("Numbers.swift", source)
+        let result = apply(file: file, line: 1, type: "Model", [
+            .init(key: "seed", old: .number(1), new: .number(1_234_567_890_123_456)),
+            .init(key: "offset", old: .number(-1), new: .number(-1_000_000_000_000_000)),
+            .init(key: "count", old: .number(2), new: .number(Double(Int64.max)))
+        ])
+        XCTAssertEqual(result.results.map(\.saved), [true, true, false])
+        XCTAssertTrue(try read("Numbers.swift").contains("seed: 1234567890123456, offset: -1000000000000000, count: 2)"))
+    }
+
     func testNumberFormatting() {
         XCTAssertEqual(SwiftLiteral.number(18, preferInteger: true), "18")
         XCTAssertEqual(SwiftLiteral.number(18, preferInteger: false), "18.0")

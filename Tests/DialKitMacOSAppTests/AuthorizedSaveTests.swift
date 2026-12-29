@@ -10,6 +10,69 @@ import DialkitmacOSSourceSave
 final class AuthorizedSaveTests: XCTestCase {
     struct Config: Codable, Equatable { var radius = 1 }
 
+    func testRoundedCoordinatesAndEmptyPathSaveThenSurviveRelaunch() throws {
+        struct Drawing: Codable, Equatable {
+            var band = [0.34, 0.86]
+            var scale = [0.34, 0.86]
+            var pad = CGPoint(x: 0.34, y: 0.86)
+            var path = ""
+        }
+        let key = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(key)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let storage = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer {
+            storage.removePersistentDomain(forName: key)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let file = folder.appendingPathComponent("View.swift")
+        let source = #"let p = DialPanelState(name: "Sketch", initial: Drawing(band: [0.34, 0.86], scale: [0.34, 0.86], pad: CGPoint(x: 0.34, y: 0.86), path: ""), controls: [])"#
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        func launch() -> DialPanelState<Drawing> {
+            let axis = DialAxis(0...1, step: 0.1)
+            return DialPanelState(name: "Sketch", initial: Drawing(), controls: [
+                .range("band", keyPath: \.band, range: 0...1, step: 0.1),
+                .vector("scale", keyPath: \.scale, range: 0...1, step: 0.1),
+                .pad("pad", keyPath: \.pad, x: axis, y: axis),
+                .path("path", keyPath: \.path)
+            ], persistKey: key, storage: storage)
+        }
+        func save(_ panel: DialPanelState<Drawing>) throws -> SourceSaver.Outcome {
+            let data = try JSONEncoder().encode(panel.sourceEdits().map(\.withoutImageData))
+            let edits = try JSONDecoder().decode([DialKitSourceEdit].self, from: data)
+            let result = SourceSaver(root: folder).apply(.init(file: file.path, line: 1, type: "Drawing", edits: edits))
+            panel.markSourceSaved(result.savedEdits(from: edits))
+            return result
+        }
+        let panel = launch()
+        XCTAssertFalse(panel.hasSourceChanges)
+        XCTAssertEqual(panel.values.band, [0.3, 0.9])
+        XCTAssertFalse(panel.values.path.isEmpty)
+        let stroke = "M 0 0 C 10 10 20 20 30 30"
+        panel.setValue("band", [0.5, 0.8])
+        panel.setValue("scale", [0.5, 0.8])
+        panel.setValue("pad", CGPoint(x: 0.5, y: 0.8))
+        panel.setValue("path", stroke)
+        // Manual edits, even ones that round to the same coordinates, still win.
+        let manual = source.replacingOccurrences(of: "0.34", with: "0.32")
+            .replacingOccurrences(of: "path: \"\"", with: "path: \"M 0 0 C 3 4 5 6 7 8\"")
+        try manual.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try save(panel).results.map(\.saved), [false, false, false, false])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), manual)
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try save(panel).results.filter(\.saved).map(\.key), ["band", "pad", "path", "scale"])
+        XCTAssertFalse(panel.hasSourceChanges)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(saved.contains("band: [0.5, 0.8], scale: [0.5, 0.8], pad: CGPoint(x: 0.5, y: 0.8), path: \"\(stroke)\""))
+
+        let restored = launch()
+        XCTAssertFalse(restored.hasSourceChanges)
+        restored.setValue("scale", [0.2, 0.7])
+        restored.setValue("path", "M 0 0 C 1 2 3 4 5 6")
+        XCTAssertEqual(try save(restored).results.filter(\.saved).map(\.key), ["path", "scale"])
+        XCTAssertFalse(restored.hasSourceChanges)
+    }
+
     func testRoundedSliderChecksTheOriginalLiteralAndPreservesManualEdits() throws {
         struct Style: Codable, Equatable { var width = 0.34; var height = 0.26 }
         struct Card: Codable, Equatable { var style = Style() }

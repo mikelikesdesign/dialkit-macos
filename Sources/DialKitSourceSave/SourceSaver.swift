@@ -537,6 +537,10 @@ private final class Session {
             for i in numbers.indices {
                 let current = DialKitJSONValue.number(numbers[i].value)
                 guard current == previous[i] || current == values[i] else { return conflict() }
+                guard case let .number(value) = values[i],
+                      SwiftLiteral.number(value, preferInteger: numbers[i].isInteger) != nil else {
+                    return skip("a coordinate can't be written as a Swift number")
+                }
             }
             for i in elements.indices where previous[i] != values[i] {
                 _ = write(values[i], old: previous[i], into: elements[i], in: file, typeHint: nil, key: key, path: path)
@@ -820,8 +824,11 @@ public enum SwiftLiteral {
     /// The shortest Swift literal that reads back as `value`.
     public static func number(_ value: Double, preferInteger: Bool) -> String? {
         guard value.isFinite else { return nil }
-        if preferInteger, value.rounded() == value, abs(value) < 1e15 {
-            return String(Int64(value))
+        if preferInteger, value.rounded() == value {
+            // A floating-point literal cannot initialize an Int. Decline an
+            // out-of-range conversion, including Double(Int64.max) rounded up.
+            guard let integer = Int64(exactly: value) else { return nil }
+            return String(integer)
         }
         let text = "\(value)"
         if text.contains("e") || text.contains(".") { return text }

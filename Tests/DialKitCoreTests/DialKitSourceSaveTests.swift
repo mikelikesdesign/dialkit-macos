@@ -107,6 +107,39 @@ final class DialKitSourceSaveTests: XCTestCase {
         XCTAssertFalse(state.hasSourceChanges)
     }
 
+    func testLegacyNumericArchiveRetainsSavesAndLearnsPathLiteral() throws {
+        struct Drawing: Codable, Equatable {
+            var radius = 0.34
+            var path = ""
+        }
+        let key = UUID().uuidString
+        let storage = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { storage.removePersistentDomain(forName: key) }
+        let controls: [DialControl<Drawing>] = [
+            .slider("radius", keyPath: \.radius, range: 0...1, step: 0.1),
+            .path("path", keyPath: \.path)
+        ]
+        let path = DialPath.standard().svg
+        let defaults = Drawing(radius: 0.3, path: path)
+        let saved = Drawing(radius: 0.6, path: path)
+        let archive: [String: Any] = [
+            "defaults": ["radius": defaults.radius, "path": path],
+            "base": ["radius": saved.radius, "path": path],
+            "savedDefaults": ["radius": saved.radius, "path": path],
+            "baseName": "V1", "presets": [],
+            "sourceNumbers": ["declared": [["radius"], 0.34] as [Any], "written": [["radius"]]] as [String: Any]
+        ]
+        storage.set(try JSONSerialization.data(withJSONObject: archive), forKey: "dialkit.versions." + key)
+        let panel = DialPanelState(name: "Drawing", initial: Drawing(), controls: controls, persistKey: key, storage: storage)
+        XCTAssertEqual(panel.values, saved)
+        XCTAssertFalse(panel.hasSourceChanges)
+        panel.setValue("radius", 0.8)
+        panel.setValue("path", "M 0 0 C 1 2 3 4 5 6")
+        let edits = Dictionary(uniqueKeysWithValues: panel.sourceEdits().map { ($0.key, $0.old) })
+        XCTAssertEqual(edits["radius"], .number(0.6))
+        XCTAssertEqual(edits["path"], .string(""))
+    }
+
     func testRoundedLiteralTracksSavesAcrossConfigureAndRelaunch() throws {
         let key = UUID().uuidString
         defer { UserDefaults.standard.removeObject(forKey: "dialkit.versions." + key) }
