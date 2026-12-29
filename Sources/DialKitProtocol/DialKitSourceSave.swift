@@ -57,6 +57,30 @@ public enum DialKitJSONValue: Codable, Equatable, Sendable {
     }
 }
 
+private extension DialKitJSONValue {
+    /// Overlay only the leaves that actually made it to disk.
+    func copying(from new: Self, paths: [ArraySlice<String>]) -> Self {
+        if paths.contains(where: \.isEmpty) { return new }
+        let groups = Dictionary(grouping: paths, by: { $0.first! })
+        switch (self, new) {
+        case (.object(var fields), .object(let updates)):
+            for (key, group) in groups {
+                fields[key] = updates[key].map { value in
+                    (fields[key] ?? .null).copying(from: value, paths: group.map { $0.dropFirst() })
+                }
+            }
+            return .object(fields)
+        case (.array(var values), .array(let updates)) where values.count == updates.count:
+            for (key, group) in groups {
+                guard let i = Int(key), values.indices.contains(i) else { continue }
+                values[i] = values[i].copying(from: updates[i], paths: group.map { $0.dropFirst() })
+            }
+            return .array(values)
+        default: return self
+        }
+    }
+}
+
 /// Where a panel was declared in your code. Recorded automatically by `DialPanelState`.
 public struct DialKitSourceSite: Codable, Equatable, Sendable {
     /// The absolute path of the Swift file that creates the panel (`#filePath`).
@@ -78,6 +102,16 @@ public struct DialKitSourceEdit: Codable, Equatable, Sendable {
     public var key: String
     public var old: DialKitJSONValue
     public var new: DialKitJSONValue
+    /// The selection at the time of the request. A save may finish after a version switch.
+    package var presetID: UUID?
+    /// Relative paths in a save acknowledgement. The selected version can
+    /// have different siblings than the source, including local image data.
+    package var savedPaths: [[String]]?
+
+    package func applying(to value: DialKitJSONValue) -> DialKitJSONValue {
+        guard let savedPaths else { return new }
+        return value.copying(from: new, paths: savedPaths.map { $0[...] })
+    }
 
     public init(key: String, old: DialKitJSONValue, new: DialKitJSONValue) {
         self.key = key
@@ -109,5 +143,24 @@ public func dialKitSourceEdits<Model: Encodable>(values: Model, defaults: Model)
         let new = current[key] ?? .null
         let old = original[key] ?? .null
         return new == old ? nil : DialKitSourceEdit(key: key, old: old, new: new)
+    }
+}
+
+// The source saver skips data URLs. Preserve the marker for reporting without
+// sending the image back to the inspector or crowding out unrelated edits.
+package extension DialKitSourceEdit {
+    var withoutImageData: Self {
+        func compact(_ value: DialKitJSONValue) -> DialKitJSONValue {
+            switch value {
+            case let .string(s) where s.hasPrefix("data:image/"): return .string("data:image/")
+            case let .object(fields): return .object(fields.mapValues(compact))
+            case let .array(items): return .array(items.map(compact))
+            default: return value
+            }
+        }
+        var edit = self
+        edit.old = compact(old)
+        edit.new = compact(new)
+        return edit
     }
 }

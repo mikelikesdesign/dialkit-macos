@@ -44,11 +44,13 @@ package struct VersionNameField: View {
     let large: Bool
     let rename: (String) -> Void
     var onEditing: (Bool) -> Void
+    let renameRequest: Int
     @State private var editing = false
     @State private var draft = ""
     @FocusState private var focused: Bool
 
-    package init(name: String, selected: Bool = false, large: Bool = false, onEditing: @escaping (Bool) -> Void = { _ in }, rename: @escaping (String) -> Void) {
+    package init(name: String, selected: Bool = false, large: Bool = false, renameRequest: Int = 0, onEditing: @escaping (Bool) -> Void = { _ in }, rename: @escaping (String) -> Void) {
+        self.renameRequest = renameRequest
         self.name = name; self.selected = selected; self.large = large; self.rename = rename; self.onEditing = onEditing
     }
 
@@ -58,7 +60,7 @@ package struct VersionNameField: View {
                 TextField("Version name", text: $draft)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 3)
-                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: large ? 6 : 3))
+                    .background(large ? AnyShapeStyle(.primary.opacity(0.08)) : AnyShapeStyle(.background), in: RoundedRectangle(cornerRadius: large ? 6 : 3))
                     .overlay(RoundedRectangle(cornerRadius: large ? 6 : 3).strokeBorder(.primary.opacity(0.7)))
                     .focused($focused)
                     .onSubmit { finish(true) }
@@ -68,7 +70,8 @@ package struct VersionNameField: View {
             } else {
                 Text(name)
                     .lineLimit(1)
-                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.45))
+                    .foregroundStyle(large ? (selected ? Color.primary : Color.primary.opacity(0.45)) : Color.white)
+                    .shadow(color: .black.opacity(large ? 0 : 0.6), radius: 1, y: 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2, perform: begin)
@@ -77,9 +80,11 @@ package struct VersionNameField: View {
                     .help("Double-click to rename")
             }
         }
-        .font(.system(size: large ? 14 : 11, weight: .medium))
+        .allowsHitTesting(large || editing)
+        .font(.system(size: large ? 14 : 10, weight: large ? .medium : .semibold))
         .monospacedDigit()
-        .frame(height: large ? 22 : 15)
+        .frame(height: large ? 22 : editing ? 28 : 12)
+        .onChange(of: renameRequest) { _, _ in if !editing { begin() } }
     }
 
     private func begin() { draft = name; editing = true; onEditing(true) }
@@ -98,7 +103,8 @@ package struct VersionImage: View {
     @State private var image: UIImage?
     #endif
 
-    package init(data: Data?) { self.data = data }
+    let alignment: Alignment
+    package init(data: Data?, alignment: Alignment = .top) { self.data = data; self.alignment = alignment }
     package var body: some View {
         GeometryReader { geo in
             Group {
@@ -113,7 +119,7 @@ package struct VersionImage: View {
                         .overlay { Image(systemName: "photo").foregroundStyle(.tertiary) }
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: alignment)
             .clipped()
         }
         .task(id: data) {

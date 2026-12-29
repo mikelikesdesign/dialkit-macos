@@ -2,6 +2,8 @@ import Combine
 import Foundation
 import DialkitmacOSProtocol
 
+public typealias DialShortcut = DialkitmacOSProtocol.DialShortcut
+
 package final class AnyDialPanelBox: ObservableObject, Identifiable {
     package let id: UUID
     package let objectWillChange = ObservableObjectPublisher()
@@ -12,7 +14,9 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     private var presetsProvider: (() -> [DialPresetSummary])?
     private var activePresetProvider: (() -> UUID?)?
     private var nextPresetNameProvider: (() -> String)?
-    private var savePresetHandler: ((String) -> Void)?
+    package var newVersion: (String, Data?) -> Void = { _, _ in }
+    package var hasEdits: () -> Bool = { false }
+    package var keepEdits: () -> Void = {}
     private var loadPresetHandler: ((UUID) -> Void)?
     private var clearPresetHandler: (() -> Void)?
     private var deletePresetHandler: ((UUID) -> Void)?
@@ -27,6 +31,15 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     private var sourceEditsProvider: (() -> [DialKitSourceEdit])?
     private var markSourceSavedHandler: (([DialKitSourceEdit]) -> Void)?
     private var cancellable: AnyCancellable?
+    package var timelineProvider: (() -> DialKitTimelineSnapshot?)?
+    package var timelineCommand: ((DialKitPanelCommand) -> Void)?
+    var panelCommand: ((DialKitPanelCommand) -> Void)?
+    var currentUploads: [String: (url: String, id: String)] = [:]
+    var shortcuts = [String: String]()
+    var shortcutOptions = [String: DialShortcut]()
+    var openState: () -> Bool = { true }
+    var canvases: () -> [String: DialPathTool] = { [:] }
+    var locks: () -> Set<String> = { [] }
 
     package init(id: UUID) {
         self.id = id
@@ -71,10 +84,6 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
         accordionExpandedStates = accordionExpandedStates.filter { validIDs.contains($0.key) }
     }
 
-    package func savePreset(named name: String) {
-        savePresetHandler?(name)
-    }
-
     package func loadPreset(id: UUID) {
         loadPresetHandler?(id)
     }
@@ -88,6 +97,22 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     }
 
     package func bind<Model>(to state: DialPanelState<Model>) where Model: Codable & Equatable {
+        shortcuts = state.shortcuts
+        shortcutOptions = state.shortcutOptions
+        openState = { [weak state] in state?.isOpen ?? true }
+        canvases = { [weak state] in state?.pathCanvases ?? [:] }
+        locks = { [weak state] in state?.lockedPaths ?? [] }
+        panelCommand = { [weak state] command in
+            switch command {
+            case let .setOpen(open): state?.setOpen(open)
+            case let .pathTool(path, tool): state?.setPathTool(tool, for: path)
+            case let .lock(path, locked): state?.setLocked(locked, for: path)
+            case let .reset(folder): state?.reset(in: folder)
+            case let .randomize(folder): state?.randomize(in: folder)
+            case .cycleSpeed: DialPlayback.shared.cycle()
+            default: state?.panelBox.timelineCommand?(command)
+            }
+        }
         baseNameProvider = { [weak state] in state?.baseVersionName ?? "V1" }
         renameVersionHandler = { [weak state] id, name in state?.renameVersion(id: id, name: name) }
         thumbnailProvider = { [weak state] id in state?.thumbnail(for: id) }
@@ -97,7 +122,9 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
         presetsProvider = { [weak state] in state?.presetSummaries ?? [] }
         activePresetProvider = { [weak state] in state?.activePresetID }
         nextPresetNameProvider = { [weak state] in state?.nextPresetName ?? "V2" }
-        savePresetHandler = { [weak state] name in state?.savePreset(named: name) }
+        newVersion = { [weak state] name, thumbnail in state?.newVersion(named: name, thumbnail: thumbnail) }
+        hasEdits = { [weak state] in state?.hasEdits ?? false }
+        keepEdits = { [weak state] in state?.keepEdits() }
         loadPresetHandler = { [weak state] id in state?.loadPreset(id: id) }
         clearPresetHandler = { [weak state] in state?.clearActivePreset() }
         deletePresetHandler = { [weak state] id in state?.deletePreset(id: id) }
@@ -147,6 +174,18 @@ public final class DialStore: ObservableObject {
 }
 
 public extension DialStore {
+    func getPanelOpen(_ id: UUID) -> Bool? {
+        panels.first { $0.id == id }?.openState()
+    }
+
+    func setPanelOpen(_ id: UUID, _ open: Bool) {
+        panels.first { $0.id == id }?.perform(.setOpen(open))
+    }
+
+    func togglePanelOpen(_ id: UUID) {
+        if let open = getPanelOpen(id) { setPanelOpen(id, !open) }
+    }
+
     @discardableResult
     func setRemoteMotionComponent(panelID: UUID, path: String, component: DialKitMotionComponent) -> Bool {
         guard let panel = panels.first(where: { $0.id == panelID }) else { return false }
@@ -184,7 +223,7 @@ public extension DialStore {
             return false
         }
 
-        panel.savePreset(named: name)
+        panel.newVersion(name, nil)
         return true
     }
 

@@ -23,15 +23,15 @@ If you would rather have the dials inside your app as a drawer, take a look at t
 1. Add this package to your app and start the debug agent.
 2. Describe the values you want to tune with a `DialPanelState`, and use `dial.values` when rendering your interface.
 3. Run the inspector on your Mac and edit the panel it receives.
-4. Press **Save changes** to write the values you want to keep into your Swift code, or copy them for your coding agent.
+4. [Enable source saving](#save-changes) once per checkout to write tuned values into Swift, or use **Copy parameters** without any write access.
 
-The agent connects to the inspector over localhost, sends it your panels, and applies edits as they come back. The inspector accepts connections only on loopback, and the agent reconnects automatically after either process restarts. Your app needs this integration to expose controls; the inspector cannot discover tunable values in an arbitrary app.
+The Debug agent authenticates with the inspector over localhost, sends it your panels, and applies edits as they come back. The inspector accepts connections only on loopback, and the agent reconnects automatically after either process restarts. Your app needs this integration to expose controls; the inspector cannot discover tunable values in an arbitrary app.
 
 ## Requirements
 
 - macOS 14 or later to build and run the inspector
 - Xcode 15.3 or later with Swift 5.10 or later
-- An iOS 17 or later app running in the Simulator or Xcode Previews, or a local macOS 14 or later app
+- An iOS 17 or later app running in the Simulator or Xcode Previews, or a local macOS 14 or later app with access to the [session key](#local-connection-security)
 - Swift app code using SwiftUI, UIKit, or AppKit; Objective-C apps need a Swift bridge
 - A model type that conforms to `Codable` and `Equatable`
 
@@ -49,6 +49,8 @@ Add the dependency and select your app target for both products:
 - `DialkitmacOSAgent` – the bridge to the inspector, which you start only in debug builds
 
 Use `import DialkitmacOS` in files that define panels. The module and product names are case-sensitive. This workflow needs no in-app drawer or `DialRoot`.
+
+To write values back to source, [enable Save changes](#save-changes) once for the app target. Live tuning and copying work without that step.
 
 ### Start the agent
 
@@ -145,7 +147,7 @@ struct CardPreview: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: dial.values.cornerRadius)
-            .fill(dial.values.isEnabled ? cardColor(dial.values.fill) : Color.gray)
+            .fill(dial.values.isEnabled ? cardColor(dial.values.fill) : AnyShapeStyle(Color.gray))
             .opacity(dial.values.opacity)
             .overlay {
                 Text(dial.values.title)
@@ -156,28 +158,11 @@ struct CardPreview: View {
 }
 ```
 
-Color controls store hex strings. Add this helper alongside `CardPreview` to convert the supported formats to SwiftUI colors (`#RRGGBBAA` has alpha in the last two digits):
+Color controls store CSS strings. Use `DialFill` to render solid colors and gradients. Pass the actual drawing size for a gradient in a non-square frame.
 
 ```swift
-private func cardColor(_ hex: String) -> Color {
-    var digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-    if digits.count == 3 {
-        digits = digits.map { "\($0)\($0)" }.joined()
-    }
-    guard (digits.count == 6 || digits.count == 8),
-          let value = UInt64(digits, radix: 16) else {
-        return .orange
-    }
-
-    let hasAlpha = digits.count == 8
-    let rgb = hasAlpha ? value >> 8 : value
-    return Color(
-        .sRGB,
-        red: Double((rgb >> 16) & 0xFF) / 255,
-        green: Double((rgb >> 8) & 0xFF) / 255,
-        blue: Double(rgb & 0xFF) / 255,
-        opacity: hasAlpha ? Double(value & 0xFF) / 255 : 1
-    )
+private func cardColor(_ css: String) -> AnyShapeStyle {
+    DialFill(css)?.style(in: CGSize(width: 300, height: 300)) ?? AnyShapeStyle(Color.orange)
 }
 ```
 
@@ -266,38 +251,17 @@ Run these commands in Terminal on your Mac. The first run compiles the inspector
 
 You can also launch it with the helper command `swift run dialkit run` from the checkout. No separate `.app` download is required. If nothing shows up, check the status at the bottom of the inspector’s empty state and the [troubleshooting table](#troubleshooting).
 
-The inspector starts in dark mode by default. Scroll to the last control in the panel and use **Dark Mode → Off / On** to choose light or dark mode. Your choice is remembered across launches and changes only the inspector’s appearance, not the app you are tuning. The switch is also available in the disconnected view.
+The inspector starts in dark mode. Choose **Light**, **Dark**, or **System** in the Theme row at the bottom of a panel or in the disconnected view. The preference applies to the inspector and Timelines window and persists across launches. The connected app keeps its own appearance.
 
 The inspector listens on `127.0.0.1:44777`. The app and inspector must run on the same Mac. Physical iPhones and iPads are not supported by this loopback workflow. Run only one inspector instance at a time.
 
 Rebuild both the inspector and your app after updating the package so their message formats match. Invalid numeric controls are omitted with a status log while other controls continue updating.
 
-## Example app
-
-For a native Mac demo, run these in two terminals from this checkout:
-
-```sh
-swift run dialkit-macos
-swift run dialkit-demo
-```
-
-The demo enables version persistence. Save a version, change **Appearance → Fill** or **Layout → Corner Radius**, save again, and use the thumbnails or **All versions** to compare. Double-click a version name to rename it. Relaunch the demo to verify that versions and previews return.
-
-
-The [demo app](Examples/DialKitDemo/DialKitDemo/ContentView.swift) uses a local package reference to this checkout, so no extra dependency setup is needed:
-
-1. From the repository root, run `open Examples/DialKitDemo/DialKitDemo.xcodeproj`.
-2. Select the **DialKitDemo** scheme and an iOS Simulator, then run the app (**Command-R**).
-3. In Terminal, run `swift run dialkit-macos` from the repository root.
-4. Edit the **Card** panel. Try **Title**, **Layout → Corner Radius**, **Appearance → Fill**, and **Motion → Bounce**.
-
-The demo also has an agent-enabled `#Preview` for tuning in Xcode’s canvas. The inspector keeps its current app connection stable if both are running. Stop the connected app to switch to the preview; newer previews of the same app take over automatically.
-
 ## Controls
 
 Controls point at writable key paths in your model. The path string identifies the control and supplies its default label: `cornerRadius` shows up as **Corner Radius**. Every control accepts an optional `label:` for custom text. Use unique resolved paths within each panel.
 
-This complete declaration demonstrates all control types:
+This example shows the basic controls and motion editors.
 
 ```swift
 struct ControlsModel: Codable, Equatable {
@@ -334,7 +298,17 @@ struct ControlsModel: Codable, Equatable {
 | `slider` | `Double`, `Float`, `CGFloat`, `Int` | Optional `step` and `unit` |
 | `toggle` | `Bool` | |
 | `text` | `String` | Optional placeholder |
-| `color` | `String` | `#RGB`, `#RRGGBB`, or `#RRGGBBAA`; opens the macOS color panel |
+| `color` | `String` | Solid, linear, radial, or angular fill. Use `allowGradient: false` for solids only. |
+| `image` | `String` | Choose an option or drop an image file up to 10 MiB. Uploads become data URLs and stay available in the menu while the control is connected. |
+| `range` | `[Double]` | Two endpoints. Drag either handle or the band. |
+| `angle` | `Double` | Degrees modulo 360. Hold Shift to snap to 15°. |
+| `vector` | `[Double]` | Two to four axes. Pass `linked: true` or `false` to show the link button. |
+| `anchor` | `String` | Nine positions from `"top left"` to `"bottom right"`. |
+| `pad` | `CGPoint` | Set X and Y with `DialAxis`. Shift locks one axis. Double-click to reset. |
+| `stepper`, `seed` | `Int` | Step through whole numbers or roll a random seed. |
+| `progress` | `Double` | Scrub or play from 0 to 1. Set `duration` in seconds and optional `loop`. |
+| `monitor` | Read-only closure | Plot samples from the app while the graph is visible. The interval is in milliseconds. |
+| `path` | `String` | Edit or draw an absolute SVG move followed by cubic Bézier segments (`M`, `C`). |
 | `select` | `String` | Pass `[String]` or `[DialOption]` for custom labels |
 | `spring` | `DialSpring` | Time-based or physics-based, with a live curve preview |
 | `transition` | `DialTransition` | Easing curve or spring |
@@ -345,7 +319,53 @@ Groups organize controls and prefix their paths (for example, `motion.spring`); 
 
 Slider values travel as `Double`, so very large integers may not have single-unit precision.
 
-In the Mac inspector, click the slider track to move to that position with a quick spring animation, or drag to scrub immediately relative to the current value. Click the numeric readout to type an exact value. The click animation respects Reduce Motion.
+In the Mac inspector, click the slider track to move to that position with a quick spring animation, or drag to scrub immediately relative to the current value. Click the numeric readout to type an exact value. The handle appears on hover and fades near text. Dragging past an edge stretches the track slightly while the value stays clamped. The animations respect Reduce Motion.
+
+### Editing controls
+
+Omit a slider’s range to infer it from its default value. Focus a slider and use the arrow keys to adjust it, Shift or Page Up/Down for larger steps, Home/End for the bounds, and Return to type. Pass `shortcuts: ["lineWidth": "w", "darkPaper": "d"]` to `DialPanelState` to hold W and scroll over the inspector or press D to toggle. Shortcuts use resolved paths and stay inactive while editing text.
+
+For more control, supply `shortcutOptions` to `DialPanelState`. These examples assume the corresponding slider paths exist.
+
+```swift
+shortcutOptions: [
+    "lineWidth": .init("w", interaction: .drag, mode: .fine),
+    "shadow.blur": .init("b", modifier: .option, interaction: .move),
+    "radius": .init(modifier: .shift, interaction: .scrollOnly, mode: .coarse)
+]
+```
+
+Hold the assigned key and scroll, drag horizontally, move the pointer, or use arrow keys. A scroll-only shortcut needs no key. The modifiers are Option, Shift, or Command and must match exactly. Normal uses the slider step. Fine and coarse use 1% and 10% of the range respectively, with the slider step as the minimum. If shortcuts conflict, the first control in panel order wins.
+
+Shortcut badges sit beside control labels and light up while active. Hover over a folder or move keyboard focus into it to reveal its dice and reset buttons. Use the arrow keys on range handles, numeric readouts and the anchor grid. Shift makes numeric adjustments ten times larger. Hover over a control to lock it, or use its context menu. Individual motion sliders also have locks. Unlock those fields before switching motion modes. The dice and reset buttons act on a whole panel or folder, skip locked values, and keep the selected version. In code use `dial.randomize(in: "layout")`, `dial.reset()`, or `dial.setLocked(true, for: "layout.scale")`. Explicit calls to `dial.setValue("layout.scale", [1.2, 1.2])` and `dial.setValues(["rings": 20, "twist": 90])` bypass locks and validate the new values together.
+
+The color editor accepts hex, RGB, HSL, OKLCH, Display P3, transparent, and linear, radial, or conic gradients. Click the gradient ramp to insert a stop. Paste a CSS color to edit one stop or a gradient to replace the whole fill. Render it with `DialFillPreview(css: dial.values.ink)` or `DialFill(...).style(in: size)`.
+
+### Drawing on the app preview
+
+Add `.dialPathCanvas("layout.trail", panel: dial)` to the SwiftUI view that displays a path control named `layout.trail`. The view’s bounds map to the width and height of the path. The inspector shows Edit and Draw buttons while the view is mounted. Without the modifier, it shows an inline editor.
+
+Draw a stroke to replace the curve. Drag square anchors or round tangent handles to adjust it. On Mac, hold Option to move one tangent independently. Click a segment to insert a point, or double-click an anchor to remove it. With the canvas focused, use arrows to move the selected point, Shift for larger steps, Return to split the segment, and Delete to remove an anchor. Escape cancels a drag or dismisses the overlay. Escape also cancels drags on the anchor grid, pad, or easing handles.
+
+### Timeline
+
+A `DialTimelineState` appears as its own panel in the Mac inspector. Keep it alive in your app and read the sampled values when drawing.
+
+```swift
+@StateObject private var motion = DialTimelineState(name: "Card motion", clips: [
+    "Enter": DialClip(at: 0, duration: 0.7, from: ["y": 24], to: ["y": 0],
+                      transition: .spring(.time(duration: 0.7, bounce: 0.2)))
+], autoplay: false)
+
+// Apply to the card
+// .offset(y: motion["Enter"]?.current["y"] ?? 0)
+```
+
+Drag the playhead to scrub, drag a clip to move it, or drag an edge to resize it. Click a clip to edit timing, endpoints, looping, and transitions. For a sequence, click the step you want or focus the bar, move with Left and Right and press Return. The popover edits that step. Choose **Edit clip** for shared settings. Faint bars preview repeats when looping is enabled. Use `steps: [DialStep]` for a sequence or `props: [String: DialTrack]` for independently delayed properties. Group clips with dotted names such as `card.enter`. Set `loopFrom: 0` on the timeline to repeat from the start. From code, call `play()`, `pause()`, `replay()`, or `seek(_:)`. The inspector speed button cycles through 100%, 25%, and 5% for progress and timelines without changing stored durations.
+
+Use **Window → Timelines** to keep all animations visible alongside a parameter panel. Collapse a timeline to keep just its scrubber. Closing the window leaves playback running. Drag the handle below the tracks to change their height, or focus it and press Up or Down. Option-drag the ruler or Command/Control-scroll to zoom around the pointer. Scroll horizontally to pan. Shift-drag the ruler to reset zoom and seek.
+
+Click a composite clip to expand its property tracks. A tilde marks a bar whose length depends on spring physics. Tune stiffness, damping, and mass to change its settling time. For a single time spring or easing, the sample’s `transition` uses the bar’s duration. The sample also exposes `loop`, `started`, `active`, `done`, `progress`, `step`, `from`, `to`, and `animate`.
 
 ### Actions
 
@@ -373,7 +393,7 @@ let dial = DialPanelState(
 
 ### Springs and transitions
 
-`DialSpring` can be time-based (`duration` in seconds and `bounce`) or physics-based (`stiffness`, `damping`, `mass`). `DialTransition` describes either a cubic Bézier easing curve or a spring. The inspector draws the curve as you edit it. Switching modes uses defaults for parameters the new mode cannot represent.
+`DialSpring` can be time-based (`duration` in seconds and `bounce`) or physics-based (`stiffness`, `damping`, `mass`). `DialTransition` describes either a cubic Bézier easing curve or a spring. The inspector draws the curve as you edit it. The editor remembers each mode’s last settings while the control stays mounted. Focus an easing handle and use the arrow keys to move it by 0.01, or Shift and the arrow keys for 0.1.
 
 Invalid spring or transition values are normalized by `DialPanelState`: initialization uses `.default` when needed, and later assignments restore the previous valid value. This keeps the control visible and consistent in both UIs.
 
@@ -405,24 +425,26 @@ For a panel using `ControlsModel`, apply `.animation(cardAnimation(dial.values.s
 
 Every `DialPanelState` registers itself while it is alive, so you can have as many panels as you like. Keep them in `@StateObject` for SwiftUI views, or in a longer-lived object for app-wide values. When more than one panel is active, the inspector shows a picker at the top.
 
+Click the disclosure arrow in a panel header to collapse it. Pass `defaultCollapsed: true` to start closed. Use `dial.isOpen` and `dial.setOpen(true)` to read or change that state. With only a panel ID, use `DialStore.shared.getPanelOpen(id)`, `setPanelOpen(id, true)`, or `togglePanelOpen(id)`.
+
 Struct models are recommended. Models containing reference objects are copied through `Codable`, which must preserve their tuning state. For class models, use the controls or assign `values` to publish changes.
 
 ## Versions and copy
 
 The inspector shows visual versions by default:
 
-- **Save version** captures the connected app and creates a new editable version, named **V2**, **V3**, and so on. **V1** is the editable base.
-- Click a thumbnail to restore its values. Edits update the selected version, and its preview refreshes before you leave it or open the overview.
+- **V1** is the editable base. Edit it and click **New version** to move those edits and their preview into **V2**. V1 keeps its earlier values and preview. The same rule applies when creating a version from any other thumbnail.
+- Switching to a different thumbnail or opening **All versions** keeps your edits on the current version and refreshes its preview. Clicking the selected thumbnail leaves your draft alone. **Save changes** keeps the values written to source on the selected version.
 - **All versions** zooms the connected app into a preview grid. Choose a card or an inspector thumbnail to zoom back into that version. Arrow keys move between cards; Return selects; Escape returns to the current version. Save and Copy are unavailable for the panel shown in the grid; other panels can still save versions.
-- Double-click a name to rename any version, including the base. Enter commits; Escape cancels. Rename and Delete are also available in each card’s context menu.
-- Delete a saved version with its hover button or context menu. Deleting the selected version restores the base. The base cannot be deleted.
+- Double-click a thumbnail or its name to rename any version, including the base. With a thumbnail focused, arrows and Home/End move focus, Return selects, and F2 renames. Enter commits; Escape cancels. Rename and Delete are also available in each card’s context menu.
+- Deleting the selected version selects the preceding thumbnail. Deleting a different version leaves your selection and edits intact. The base cannot be deleted.
 - Right-click the version toolbar for **Classic version menu** if you prefer a compact list.
 
-The inspector uses a three-column thumbnail grid with up to two and a half rows visible. Captures retain the app’s aspect ratio, and native Mac captures fly from the app window into the saved thumbnail. In Simulator, the save flight starts at a preview near the inspector because the app cannot provide desktop window coordinates. Both peers must be rebuilt for the app-hosted overview.
+The inspector shows a horizontal thumbnail strip. Scroll with a trackpad or mouse wheel to see more versions. Captures retain the app’s aspect ratio, and native Mac captures fly from the app window into the saved thumbnail. In Simulator, the save flight starts at a preview near the inspector because the app cannot provide desktop window coordinates. Both peers must be rebuilt for the app-hosted overview.
 
 Captures happen inside the connected app, so no screen-recording permission is required. Both iOS Simulator and native Mac app windows are supported. In apps with multiple windows, set `DialKitAgent.shared.versionThumbnailProvider` to a main-actor closure returning JPEG or PNG data for the desired view. Captures are limited to 256 KiB and 4096 pixels per dimension, and displayed at up to 720 pixels. Unsupported or unavailable captures use a placeholder; versions still save and load. Protected or GPU-rendered surfaces may require a custom provider.
 
-Versions live in the app’s `DialPanelState`. Restarting only the inspector retains them. To keep values, names, selected version, and thumbnails across app launches, pass a stable, unique `persistKey`:
+Versions live in the app’s `DialPanelState`. Restarting only the inspector retains them. A stable, unique `persistKey` keeps values, names, the selected version, thumbnails, and unfinished edits across app launches.
 
 ```swift
 let dial = DialPanelState(
@@ -433,44 +455,72 @@ let dial = DialPanelState(
 )
 ```
 
-Persistence uses the connected app’s local preferences. Omit `persistKey` for in-memory versions. Reuse a key only for the same model schema; incompatible stored data falls back to the initial model. To write tuned values back into your code, use [Save changes](#save-changes).
+Persistence uses the connected app’s local preferences. Pass `storage:` to choose a UserDefaults suite or `persistPresets: false` to restore only the current values. **Save changes** preserves other versions across rebuilds. When you manually change a control’s default in code, untouched values in saved versions and drafts follow the new default. Tuned values stay in place. Timeline defaults reconcile per clip. Archives created before defaults were recorded retain their values. Omit `persistKey` for in-memory versions. Reuse a key only for the same model schema; incompatible stored data falls back to the initial model. To write tuned values back into your code, use [Save changes](#save-changes).
 
 The **Copy parameters** button copies the current version’s model values as JSON, followed by an instruction to apply them as Swift source defaults. Paste this into your coding assistant to update the model or initial value passed to `DialPanelState`. Copying does not modify source files. The button briefly shows **Copied**, and is disabled while the overview is open. The inspector requests the full model only when Copy is clicked, using bounded chunks with a 16 MiB total limit. Failed transfers leave the clipboard unchanged and show an error; large exports do not prevent the inspector from connecting.
 
-App code can manage versions with `savePreset(named:)`, `loadPreset(id:)`, `clearActivePreset()`, `deletePreset(id:)`, and `renameVersion(id:name:)` (pass `nil` to rename the base). `dial.copyInstructionText()` produces the same export as the inspector and in-app panel. Older agents that do not send the model export fall back to JSON keyed by control paths; actions and display-only metadata are omitted.
+Use `newVersion(named:)` to move edits into a variation, or `keepEdits()` to keep them with the current version. The original `savePreset(named:)` duplicates the current state. App code can also call `loadPreset(id:)`, `clearActivePreset()`, `deletePreset(id:)`, and `renameVersion(id:name:)` (pass `nil` to rename the base). `dial.copyInstructionText()` produces the same export as the inspector and in-app panel.
 
-The localhost protocol trusts other processes on your Mac; it does not authenticate peers. Use it only with trusted development apps, keep the agent disabled in production builds, and avoid including secrets in tuning models or captured views. Copy exports include all Codable model properties, including properties without controls. Opt-in version persistence stores those models and previews in local preferences, without encryption.
+Avoid including secrets in tuning models or captured views. Copy exports include all Codable model properties, including properties without controls. Opt-in version persistence stores those models and previews in local preferences, without encryption.
 
 For Combine input, use `publisher.assign(to: &dial.$values)` and deliver UI updates on the main queue. These assignments validate motion values and update the selected preset; the subscription is cancelled when the panel is released. The `$values` projection supports normal Combine operators and has the concrete type `DialPanelValues<Model>.Publisher`. Prefer type inference or `eraseToAnyPublisher()` when storing it, rather than an explicit `Published<Model>.Publisher` annotation.
 
 ## Save changes
 
-**Save changes** writes the values you tuned straight into your Swift code, so you don't need to paste a prompt into an AI agent. Your next build starts with the new values. It works like Save changes in [dialkit-ios](https://github.com/mikelikesdesign/dialkit-ios) and DialKit web, but needs no helper: the inspector already runs on the Mac that holds your code, so it edits the file itself.
+**Save changes** writes tuned values to Swift source. Enable it once per Mac, checkout and Xcode app target. From the DialKit repository, run the following command and rebuild your app in Debug.
 
-When the connected app was built in Debug, the panel shows a wide **Save changes** button next to an icon-only **Copy parameters** button. Save changes is dimmed when every value already matches your code. Press it and it reads **Saving…**, then **Saved**. The footer says what was written, such as `Saved 2 values to Sources/CardView.swift`.
+```sh
+swift run dialkit install --project /path/to/MyApp.xcodeproj --target MyApp --enable-save
+```
 
-There's nothing to set up and no prompt. The inspector finds the project that holds the panel's file (the nearest git checkout, or else the folder with your `.xcodeproj`, `.xcworkspace` or `Package.swift`) and only writes inside it.
+The installer adds a **DialKit Debug Save** build phase to that target. Review and share the project change with your team. Each developer's authorization and key stay in `~/Library/Application Support/DialKit/Save`. The phase includes the key in local Debug builds only. Keep those builds private. Unconfigured teammates and CI can still build without a key.
+
+The folder containing the `.xcodeproj` is the default write boundary. If a panel or model lives elsewhere, include each extra source folder explicitly. Rerunning setup replaces the target's previous grants and rotates its key.
+
+```sh
+swift run dialkit install --project /path/to/MyApp.xcodeproj --target MyApp --enable-save --source-root /path/to/Shared/Sources
+```
+
+Once connected, press **Save changes** beside **Copy parameters**. The button is dimmed when every value matches your code. The footer reports the files changed. Rebuilds, reconnects and Preview handoffs authenticate automatically without prompts. Without a valid grant, the inspector offers **Copy parameters** alone. This includes standalone SwiftPM apps launched outside the Xcode build integration.
+
+To revoke all targets in this checkout, run the following command. It invalidates existing builds on this Mac and leaves the shared build phase in place. Run setup again after moving or replacing an authorized folder.
+
+```sh
+swift run dialkit uninstall-save --project /path/to/MyApp.xcodeproj
+```
+
+The inspector issues a fresh challenge for each connection or Preview activation. It verifies the response and the proposed edits, including the panel, source location and request ID. It takes the allowed folders from the local registration and checks their identities before replacing each file. Disconnecting or revoking access stops pending writes. Files already replaced stay saved. Someone with access to your local credentials or authorized Debug build could act as that target.
 
 ### What gets written
 
 `DialPanelState` records the file and line that create it (`#filePath` in Debug builds; Release builds record only `#fileID`, so they never show Save changes). For each value that differs from your code, the inspector looks, in order, at:
 
 1. a labeled argument in the panel's `initial:` value, such as `initial: CardModel(cornerRadius: 24)`;
-2. the property's default in the model's declaration, such as `var cornerRadius = 24.0`, in any Swift file in the project.
+2. the property's default in the model's declaration, such as `var cornerRadius = 24.0`, in a Swift file in the authorized folders.
 
-It replaces number, Bool and string literals, and `DialSpring` and `DialTransition` values, and leaves the rest of the file untouched. Nested model structs work the same way. Anything else, such as a value computed in code or a property without a default, is skipped: the button reads **Saved 3 of 4** (or **Couldn't save**), the footer lists what was skipped and why, and for the next 10 seconds the filled Copy button copies just the values that weren't written.
+It replaces number, Bool and string literals, numeric arrays of two to four values, explicit `CGPoint(x:y:)` coordinates, and `DialSpring` and `DialTransition` values. For timelines it follows explicit clip, step and track literals in `DialTimelineState(clips:)`. Save can add missing start times, delays, durations, loop flags, and inherited transitions. It also understands the single-step `DialTrack(from:to:duration:)` initializer. Uploaded image bytes stay out of source. They can be included in version storage and Copy exports. Nested model structs work the same way. Anything else, such as a value computed in code or a property without a default, is skipped: the button reads **Saved 3 of 4** (or **Couldn't save**), the footer lists what was skipped and why, and for the next 10 seconds the filled Copy button copies just the values that weren't written.
 
-The inspector only edits `.swift` files inside that project folder, skips build output and dependency folders (`.build`, `DerivedData`, `SourcePackages`, `Pods` and similar), only changes the model type of a real `DialPanelState` call, and leaves a file alone if it changed on disk while saving. Both the app and the inspector need this version of the package; with an older agent the inspector shows only Copy parameters.
+The inspector edits regular, single-link `.swift` files inside the authorized folders. It rejects symbolic links, skips build output and dependency folders (`.build`, `DerivedData`, `SourcePackages`, `Pods` and similar), only changes the model of a real `DialPanelState` call or literals in a `DialTimelineState` call, and leaves a file alone if it changed on disk while saving.
+
+## Local connection security
+
+Update the inspector and rebuild your app together. Older versions that use plaintext TCP cannot connect. No pairing or manual key setup is needed for live tuning.
+
+The inspector creates a random 256-bit key after it binds each loopback port. Both sides authenticate with that key using TLS before exchanging panels, edits, previews or copy requests. The agent rereads the key on each reconnect, so either process can restart first. Custom ports still work. The agent maps `localhost` and `::1` to `127.0.0.1` and refuses remote hosts.
+
+The key lives in an owner-only file under `/private/tmp` for the current Mac user and port. The inspector locks it while running. The agent rejects unlocked files, symbolic links, and files accessible to other users. **Use DialKit only with trusted apps under your Mac account.** Another process with access to that key can act as either peer.
+
+If App Sandbox blocks access to the shared file, the agent stays disconnected and reports the problem in the debug console. There is no unauthenticated fallback. This affects sandboxed macOS apps even when they can make outgoing network connections.
 
 ## Debug and release builds
 
-Guard the agent import and every `start()` call with `#if DEBUG`, as shown above. This prevents those calls from starting a connection in Release configurations where `DEBUG` is not defined. The package itself does not enforce debug-only use.
+Guard the agent import and every `start()` call with `#if DEBUG`, as shown above. The agent also enforces this internally. Its `start()` method is inactive when the agent is built without `DEBUG` or for a physical iOS device. A Release build of the standalone inspector can still connect to Debug agents.
 
-These guards do not remove all DialKit code: the examples still link package products and use `DialPanelState` in the view. If you require a release app with no DialKit dependency, use separate debug-only tuning code and ordinary production values, and configure your target dependencies accordingly.
+Guarding agent startup still leaves any linked DialKit products and `DialPanelState` code in your app. If you require a release app with no DialKit dependency, use separate debug-only tuning code and ordinary production values, and configure your target dependencies accordingly.
 
 ## Helper CLI
 
-Run helper commands from this repository’s checkout. The `install` command checks for an Xcode project and matching target text, then prints the setup instructions; it does not modify your project or install the inspector:
+Run helper commands from this repository’s checkout. By default, `install` validates the Xcode project and app target and prints setup instructions. Only [the explicit `--enable-save` option](#save-changes) modifies your project.
 
 ```sh
 swift run dialkit --help
@@ -485,6 +535,7 @@ Use `--app-name "My App"` to customize the name in the generated startup snippet
 | --- | --- |
 | `No such module 'DialkitmacOS'` or `'DialkitmacOSAgent'` | Add the package products to the target compiling that file, and check the exact import spelling. |
 | Inspector says **Waiting for app** or **Listening on 127.0.0.1:44777** | Run a Debug build on the same Mac, confirm the startup code calls `DialKitAgent.shared.start()`, and keep the app or preview running. |
+| Only **Copy parameters** appears | Run [setup](#save-changes) for this checkout and target, rebuild in Debug, and restart the app or Preview. |
 | Preview connects only when running the full app | Add the guarded agent startup to the isolated preview’s `.task` and resume the canvas. |
 | Inspector is connected but no panel appears | Create a `DialPanelState` in the visible view or a retained owner. Use `@StateObject` in SwiftUI; a temporary local panel disappears when deallocated. |
 | A control changes but the interface does not | Read that property from `dial.values`, or observe `dial.$values` in UIKit/AppKit. Convert hex strings and motion values to framework types before applying them. |

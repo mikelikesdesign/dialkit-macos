@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 package extension DialKitSpringValue {
@@ -29,6 +30,19 @@ package extension DialKitTransitionValue {
 package extension DialKitControlKind {
     var isValid: Bool {
         switch self {
+        case let .range(axis, values):
+            return axis.isValid && values.count == 2 && values.allSatisfy(axis.range.contains) && values[0] <= values[1]
+        case let .angle(step, value): return step.isFinite && step > 0 && value.isFinite
+        case let .vector(axes, _, values):
+            return (2...4).contains(values.count) && axes.count == values.count &&
+                zip(axes, values).allSatisfy { $0.isValid && $0.range.contains($1) }
+        case let .integer(axis, _, _): return axis.isValid
+        case let .progress(duration, _, value): return duration.isFinite && duration > 0 && (0...1).contains(value)
+        case let .pad(x, y, initial, value):
+            return x.isValid && y.isValid && [initial.x, initial.y, value.x, value.y].allSatisfy(\.isFinite)
+        case let .path(size, _): return size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0
+        case let .monitor(range, interval, decimals, _):
+            return interval >= 16 && (0...12).contains(decimals) && (range.map { ($0.upperBound - $0.lowerBound).isFinite } ?? true)
         case let .slider(value, lower, upper, step, _):
             return value.isFinite && lower.isFinite && upper.isFinite && lower <= upper && step.isFinite && step >= 0
         case let .spring(value): return value.isValid

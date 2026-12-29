@@ -171,6 +171,9 @@ package struct VersionOverview: View {
             }
         }
         .environment(\.colorScheme, model.dark ? .dark : .light)
+        #if os(macOS)
+        .focusEffectDisabled()
+        #endif
     }
 }
 

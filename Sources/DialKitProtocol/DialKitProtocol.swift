@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import CryptoKit
 
 public enum DialKitConnectionDefaults {
     public static let host = "127.0.0.1"
@@ -13,6 +15,7 @@ public struct DialKitSessionSnapshot: Codable, Equatable, Identifiable {
     public var acknowledgedEditID: UUID?
     /// Present only for Xcode Previews. Older peers omit this metadata.
     public var previewSession: DialKitPreviewSession?
+    package var saveCredentialID: UUID?
 
     public init(id: UUID = UUID(), appName: String, panels: [DialKitPanelSnapshot]) {
         self.id = id
@@ -53,6 +56,13 @@ public struct DialKitPanelSnapshot: Codable, Equatable, Identifiable {
     public var sourceSite: DialKitSourceSite?
     /// Whether any value differs from the code that declares the panel.
     public var hasSourceChanges: Bool?
+    public var shortcuts: [String: String]?
+    public var shortcutOptions: [String: DialShortcut]?
+    public var isOpen: Bool?
+    public var pathCanvases: [String: DialPathTool]?
+    public var lockedPaths: Set<String>?
+    public var playbackSpeed: Double?
+    public var timeline: DialKitTimelineSnapshot?
 
     public init(
         id: UUID,
@@ -87,6 +97,13 @@ public struct DialKitControlSnapshot: Codable, Equatable, Identifiable {
     public var kind: DialKitControlKind
     /// Older snapshots omit this field. Missing metadata uses exact Double matching.
     public var numericType: DialKitSliderValueType?
+    public var allowGradient: Bool?
+    /// Identifies a selected upload without retransmitting its data on every edit.
+    public var imageID: String?
+
+    package static func uploadID(_ dataURL: String) -> String {
+        Data(SHA256.hash(data: Data(dataURL.utf8))).base64EncodedString()
+    }
 
     public var id: String { path }
 
@@ -104,6 +121,16 @@ public enum DialKitSliderValueType: String, Codable {
 }
 
 public indirect enum DialKitControlKind: Codable, Equatable {
+    case range(DialAxis, [Double])
+    case angle(step: Double, value: Double)
+    case vector([DialAxis], linked: Bool?, values: [Double])
+    case anchor(String)
+    case integer(DialAxis, seed: Bool, value: Int)
+    case progress(duration: Double, loop: Bool, value: Double)
+    case pad(DialAxis, DialAxis, initial: CGPoint, value: CGPoint)
+    case path(CGSize, String)
+    case image([DialKitOptionSnapshot], String)
+    case monitor(range: ClosedRange<Double>?, interval: Int, decimals: Int, unit: String)
     case slider(value: Double, lowerBound: Double, upperBound: Double, step: Double, unit: String?)
     case toggle(value: Bool)
     case text(value: String, placeholder: String?)
@@ -128,6 +155,7 @@ public struct DialKitOptionSnapshot: Codable, Equatable, Identifiable {
 }
 
 public enum DialKitControlValue: Codable, Equatable {
+    case numbers([Double])
     case number(Double)
     case bool(Bool)
     case string(String)
@@ -171,7 +199,53 @@ public struct DialKitCaptureFrame: Codable, Equatable {
     }
 }
 
+public struct DialKitTimelineSnapshot: Codable, Equatable {
+    public var clips: DialKitJSONValue
+    public var time: Double
+    public var duration: Double
+    public var isPlaying: Bool
+
+    package init(clips: DialKitJSONValue, time: Double, duration: Double, isPlaying: Bool) {
+        self.clips = clips
+        self.time = time
+        self.duration = duration
+        self.isPlaying = isPlaying
+    }
+}
+
+public enum DialPathTool: String, Codable { case off, edit, draw }
+
+public struct DialShortcut: Codable, Equatable {
+    public enum Modifier: String, Codable { case option, shift, command }
+    public enum Interaction: String, Codable { case scroll, drag, move, scrollOnly }
+    public enum Mode: String, Codable { case fine, normal, coarse }
+
+    public let key: String
+    public let modifier: Modifier?
+    public let interaction: Interaction
+    public let mode: Mode
+
+    public init(_ key: String = "", modifier: Modifier? = nil, interaction: Interaction = .scroll, mode: Mode = .normal) {
+        self.key = key.lowercased()
+        self.modifier = modifier
+        self.interaction = interaction
+        self.mode = mode
+    }
+}
+
+public enum DialKitPanelCommand: Codable, Equatable {
+    case setOpen(Bool)
+    case pathTool(path: String, tool: DialPathTool)
+    case lock(path: String, locked: Bool)
+    case randomize(folder: String?)
+    case reset(folder: String?)
+    case cycleSpeed
+    case play, pause, replay, seek(Double)
+    case editClip(name: String, clip: DialKitJSONValue)
+}
+
 public enum DialKitAgentMessage: Codable, Equatable {
+    case sample(panelID: UUID, path: String, value: Double)
     case hello(DialKitSessionSnapshot)
     case snapshot(DialKitSessionSnapshot)
     case log(String)
@@ -180,16 +254,22 @@ public enum DialKitAgentMessage: Codable, Equatable {
     case versionThumbnail(panelID: UUID, presetID: UUID?, data: Data?)
     case copyInstructionChunk(requestID: UUID, index: Int, data: Data, isLast: Bool)
     case copyInstructionFailed(requestID: UUID, reason: String)
+    case saveProof(Data)
+    case signedSourceEdits(payload: Data, proof: Data)
     case sourceEdits(requestID: UUID, edits: [DialKitSourceEdit])
     case sourceEditsFailed(requestID: UUID, reason: String)
 }
 
 public enum DialKitInspectorMessage: Codable, Equatable {
+    case panelCommand(panelID: UUID, command: DialKitPanelCommand)
+    case requestSample(panelID: UUID, path: String)
+    case imageChunk(panelID: UUID, path: String, index: Int, data: Data, isLast: Bool)
     case requestSnapshot
     case requestCopyInstruction(panelID: UUID, requestID: UUID)
     /// Copy only the given top-level keys, such as the values Save changes couldn't write.
     case requestKeyedCopyInstruction(panelID: UUID, requestID: UUID, keys: [String])
     /// Ask for the values that differ from code, to write them into the source.
+    case saveChallenge(UUID)
     case requestSourceEdits(panelID: UUID, requestID: UUID)
     /// The inspector wrote these values into the source; they are the code's values now.
     case markSourceSaved(panelID: UUID, edits: [DialKitSourceEdit])
@@ -249,9 +329,9 @@ public enum DialKitWireCodec {
                         guard snapshot.panels.allSatisfy({ $0.controls.allSatisfy { $0.kind.isValid } }) else {
                             throw DialKitWireError.invalidSnapshot
                         }
-                    case .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
+                    case .sample, .log, .versionThumbnail, .versionOverviewState, .versionCaptureFrame,
                          .copyInstructionChunk, .copyInstructionFailed,
-                         .sourceEdits, .sourceEditsFailed: break
+                         .sourceEdits, .sourceEditsFailed, .saveProof, .signedSourceEdits: break
                     }
                 }
                 messages.append(message)

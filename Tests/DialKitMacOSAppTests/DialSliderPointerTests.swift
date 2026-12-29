@@ -1,7 +1,24 @@
 import XCTest
+import DialkitmacOSProtocol
 @testable import DialkitmacOSApp
 
 final class DialSliderPointerTests: XCTestCase {
+    func testProgressReadoutAndEchoUseOneDecimalAcrossTheEntireLoop() {
+        let source = DialSliderValueSource(panelID: UUID(), path: "phase")
+        for tick in 0...1_000 {
+            let fraction = Double(tick) / 1_000
+            let percent = DialProgressScale.percent(fraction)
+            XCTAssertEqual(formatted(percent, step: 0.1, unit: "%"), "\(tick / 10).\(tick % 10)%")
+            XCTAssertEqual(DialProgressScale.fraction(percent), fraction)
+
+            let control = DialKitControlSnapshot(path: source.path, label: "Phase",
+                                                 kind: .progress(duration: 4, loop: true, value: fraction))
+            let panel = DialKitPanelSnapshot(id: source.panelID, name: "Poster", controls: [control],
+                                             presets: [], activePresetID: nil, nextPresetName: "V2")
+            XCTAssertEqual(source.value(in: .init(appName: "Demo", panels: [panel])), percent)
+        }
+    }
+
     func testClickJumpsOnReleaseWithoutChangingValueOnMouseDown() {
         var editing = DialSliderEditingState()
         editing.begin(remote: 20)
@@ -41,6 +58,21 @@ final class DialSliderPointerTests: XCTestCase {
         XCTAssertFalse(editing.isClick(translation: .zero))
         XCTAssertEqual(editing.endPointer(at: 80, translation: .zero, width: 100, remote: 20, range: 0...100, step: 1), 20)
         XCTAssertEqual(editing.displayedValue(remote: 20), 20)
+    }
+
+    func testElasticDragIsVisualOnlyAndResetsOnRelease() {
+        var editing = DialSliderEditingState()
+        editing.begin(remote: 50)
+        XCTAssertEqual(editing.update(translation: 100, width: 100, range: 0...100, step: 1), 100)
+        let first = editing.stretch
+        XCTAssertGreaterThan(first, 0)
+        XCTAssertNil(editing.update(translation: 500, width: 100, range: 0...100, step: 1))
+        XCTAssertGreaterThan(editing.stretch, first)
+        XCTAssertLessThan(editing.stretch, 7)
+        XCTAssertEqual(editing.update(translation: -100, width: 100, range: 0...100, step: 1), 0)
+        XCTAssertEqual(editing.stretch, -first)
+        editing.end(remote: 0)
+        XCTAssertEqual(editing.stretch, 0)
     }
 
     func testClickUsesConfiguredStepAndClampsEndpoints() {

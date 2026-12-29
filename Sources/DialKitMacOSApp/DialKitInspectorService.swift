@@ -9,7 +9,9 @@ final class DialKitInspectorService: ObservableObject {
     @Published private(set) var status = "Waiting for app"
     @Published private(set) var lastLog: String?
 
-    @Published private(set) var versionThumbnails: [UUID: [String: Data]] = [:]
+    // An unavailable capture is a completed response, distinct from one still in flight.
+    struct ThumbnailResponse { let data: Data? }
+    @Published private(set) var versionThumbnails: [UUID: [String: ThumbnailResponse]] = [:]
     private(set) var versionCaptureFrame: CGRect?
     @Published private(set) var thumbnailRevision = 0
     @Published private(set) var versionOverviewPanelID: UUID?
@@ -21,7 +23,7 @@ final class DialKitInspectorService: ObservableObject {
     private var requestedThumbnailPanels: Set<UUID> = []
 
     func thumbnail(panelID: UUID, presetID: UUID?) -> Data? {
-        versionThumbnails[panelID]?[presetID?.uuidString ?? "base"]
+        versionThumbnails[panelID]?[presetID?.uuidString ?? "base"]?.data
     }
 
     func captureVersionThumbnail(panelID: UUID) {
@@ -34,6 +36,7 @@ final class DialKitInspectorService: ObservableObject {
 
     private let queue = DispatchQueue(label: "DialKitInspector.network")
     private var listener: NWListener?
+    private var credential: DialKitSessionKey.Publication?
     private var connection: NWConnection?
     private var receiveBuffer = Data()
     private var handshakeTimeout: Task<Void, Never>?
@@ -58,6 +61,23 @@ final class DialKitInspectorService: ObservableObject {
         let panelID: UUID
         let path: String
     }
+    struct ImageUpload: Identifiable {
+        let id: String
+        let name: String
+        let url: String
+    }
+    private var uploads: [ControlAddress: [ImageUpload]] = [:]
+
+    func imageOptions(panelID: UUID, path: String) -> [ImageUpload] {
+        uploads[ControlAddress(panelID: panelID, path: path)] ?? []
+    }
+
+    func rememberImage(panelID: UUID, path: String, image: ImageUpload) {
+        let key = ControlAddress(panelID: panelID, path: path)
+        uploads[key, default: []].removeAll { $0.id == image.id }
+        uploads[key, default: []].append(image)
+    }
+
     private var latestEdits: [ControlAddress: UUID] = [:]
     private struct CopyRequest {
         let id: UUID
@@ -97,7 +117,22 @@ final class DialKitInspectorService: ObservableObject {
         }
     }
 
+    private let saveRegistry: DialKitSaveRegistry
+    private var challenge: UUID?
+    private(set) var saveSession: SourceSaveSession? {
+        willSet { objectWillChange.send() }
+    }
+
+    private func retireSaveSession() {
+        saveSession?.invalidate()
+        saveSession = nil
+        challenge = nil
+        failAllSourceEdits()
+    }
+
     private struct SourceEditsRequest {
+        let panelID: UUID
+        let site: DialKitSourceSite
         let continuation: CheckedContinuation<[DialKitSourceEdit], Error>
         let timeout: Task<Void, Never>
     }
@@ -105,8 +140,10 @@ final class DialKitInspectorService: ObservableObject {
     private var sourceEditsRequests: [UUID: SourceEditsRequest] = [:]
 
     /// The values of `panelID` that differ from its code, for Save changes.
-    func requestSourceEdits(panelID: UUID) async throws -> [DialKitSourceEdit] {
-        guard connection != nil else { throw DialKitSourceEditsError.unavailable }
+    func requestSourceEdits(panelID: UUID, site: DialKitSourceSite, session: SourceSaveSession) async throws -> [DialKitSourceEdit] {
+        guard connection != nil, saveSession === session, session.isCurrent,
+              snapshot?.panels.first(where: { $0.id == panelID })?.sourceSite == site
+        else { throw DialKitSourceEditsError.unavailable }
         guard sourceEditsRequests.count < 8 else { throw DialKitSourceEditsError.rejected("Too many saves at once; try again.") }
         let id = UUID()
         return try await withTaskCancellationHandler {
@@ -116,7 +153,7 @@ final class DialKitInspectorService: ObservableObject {
                     do { try await Task.sleep(for: self?.copyResponseTimeout ?? .seconds(10)) } catch { return }
                     self?.finishSourceEdits(id, .failure(DialKitSourceEditsError.timedOut))
                 }
-                sourceEditsRequests[id] = SourceEditsRequest(continuation: continuation, timeout: timeout)
+                sourceEditsRequests[id] = SourceEditsRequest(panelID: panelID, site: site, continuation: continuation, timeout: timeout)
                 send(.requestSourceEdits(panelID: panelID, requestID: id))
             }
         } onCancel: {
@@ -127,8 +164,8 @@ final class DialKitInspectorService: ObservableObject {
     }
 
     /// Tell the app these values are in its code now, so Save changes turns off until the next edit.
-    func markSourceSaved(panelID: UUID, edits: [DialKitSourceEdit]) {
-        guard !edits.isEmpty else { return }
+    func markSourceSaved(panelID: UUID, edits: [DialKitSourceEdit], session: SourceSaveSession) {
+        guard saveSession === session, session.isCurrent, !edits.isEmpty else { return }
         send(.markSourceSaved(panelID: panelID, edits: edits))
     }
 
@@ -161,8 +198,10 @@ final class DialKitInspectorService: ObservableObject {
         port: UInt16? = DialKitConnectionDefaults.port,
         healthCheckInterval: Duration = .seconds(2),
         responseTimeout: Duration = .seconds(8),
-        copyResponseTimeout: Duration = .seconds(10)
+        copyResponseTimeout: Duration = .seconds(10),
+        saveRegistry: DialKitSaveRegistry = .init()
     ) {
+        self.saveRegistry = saveRegistry
         self.port = port
         self.healthCheckInterval = healthCheckInterval
         self.responseTimeout = responseTimeout
@@ -171,6 +210,7 @@ final class DialKitInspectorService: ObservableObject {
     }
 
     deinit {
+        saveSession?.invalidate()
         copyTimeout?.cancel()
         copyRequest?.continuation.resume(throwing: DialKitCopyTransferError.unavailable)
         for request in sourceEditsRequests.values {
@@ -195,6 +235,30 @@ final class DialKitInspectorService: ObservableObject {
         latestEdits[ControlAddress(panelID: panelID, path: path)] = editID
         send(.setControlValue(panelID: panelID, path: path, value: value, editID: editID))
         return editID
+    }
+
+    let samples = PassthroughSubject<(UUID, String, Double), Never>()
+
+    func sample(panelID: UUID, path: String) {
+        send(.requestSample(panelID: panelID, path: path))
+    }
+
+    func command(_ command: DialKitPanelCommand, panelID: UUID) {
+        send(.panelCommand(panelID: panelID, command: command))
+    }
+
+    func setImage(panelID: UUID, path: String, value: String) {
+        guard value.hasPrefix("data:image/") else {
+            setControlValue(panelID: panelID, path: path, value: .string(value))
+            return
+        }
+        let bytes = Data(value.utf8)
+        let size = DialKitCopyTransfer.chunkBytes
+        for start in stride(from: 0, to: bytes.count, by: size) {
+            let end = min(start + size, bytes.count)
+            send(.imageChunk(panelID: panelID, path: path, index: start / size,
+                             data: bytes.subdata(in: start..<end), isLast: end == bytes.count))
+        }
     }
 
     func triggerAction(panelID: UUID, path: String) {
@@ -249,7 +313,8 @@ final class DialKitInspectorService: ObservableObject {
 
             // Bind to loopback only. The inspector is a local development tool and
             // must not accept connections from other machines on the network.
-            let parameters = NWParameters.tcp
+            let key = DialKitSessionKey()
+            let parameters = key.parameters()
             parameters.requiredLocalEndpoint = .hostPort(
                 host: NWEndpoint.Host(DialKitConnectionDefaults.host),
                 port: nwPort
@@ -259,15 +324,17 @@ final class DialKitInspectorService: ObservableObject {
             self.listener = listener
             status = "Starting listener"
 
-            listener.newConnectionHandler = { [weak self] connection in
-                Task { @MainActor [weak self] in
-                    self?.accept(connection)
+            listener.newConnectionHandler = { [weak self, weak listener] connection in
+                Task { @MainActor [weak self, weak listener] in
+                    guard let self, let listener, self.listener === listener else { connection.cancel(); return }
+                    self.accept(connection)
                 }
             }
 
-            listener.stateUpdateHandler = { [weak self] state in
-                Task { @MainActor [weak self] in
-                    self?.handleListenerState(state)
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                Task { @MainActor [weak self, weak listener] in
+                    guard let self, let listener, self.listener === listener else { return }
+                    self.handleListenerState(state, key: key)
                 }
             }
 
@@ -277,12 +344,21 @@ final class DialKitInspectorService: ObservableObject {
         }
     }
 
-    private func handleListenerState(_ state: NWListener.State) {
+    private func handleListenerState(_ state: NWListener.State, key: DialKitSessionKey) {
         switch state {
         case .ready:
-            listeningPort = listener?.port?.rawValue
-            status = connection == nil ? "Listening on \(DialKitConnectionDefaults.host):\(listeningPort ?? 0)" : status
+            guard let bound = listener?.port?.rawValue, bound != 0,
+                  let publication = try? key.publish(port: bound) else {
+                listener?.cancel()
+                listener = nil
+                status = "Could not create a private DialKit session. Try Refresh."
+                return
+            }
+            credential = publication
+            listeningPort = bound
+            status = "Listening on \(DialKitConnectionDefaults.host):\(bound)"
         case let .failed(error):
+            credential = nil
             listener?.cancel()
             listener = nil
             listeningPort = nil
@@ -297,25 +373,35 @@ final class DialKitInspectorService: ObservableObject {
     }
 
     private func accept(_ newConnection: NWConnection) {
-        // Ordinary apps retain their connection. A newer preview of the same
-        // app may take over, but only after a complete, bounded handshake.
-        guard connection == nil else {
-            if snapshot?.previewSession != nil {
-                inspectCandidate(newConnection)
-            } else {
-                newConnection.cancel()
-            }
+        // Bound incomplete TLS handshakes without allowing them to claim the
+        // active slot, request a snapshot or interrupt an authenticated preview.
+        guard candidates.count < 8, connection == nil || snapshot?.previewSession != nil else {
+            newConnection.cancel()
             return
         }
-        adopt(newConnection)
+        let candidate = Candidate(newConnection)
+        let key = ObjectIdentifier(newConnection)
+        candidates[key] = candidate
+        candidate.timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.discardCandidate(key)
+        }
+        newConnection.stateUpdateHandler = { [weak self, weak newConnection] state in
+            Task { @MainActor [weak self, weak newConnection] in
+                guard let self, let newConnection else { return }
+                self.handleConnectionState(state, connection: newConnection)
+            }
+        }
+        newConnection.start(queue: queue)
     }
 
     private func adopt(_ newConnection: NWConnection, initial: DialKitSessionSnapshot? = nil, buffer: Data = Data()) {
         finishCopy(.failure(DialKitCopyTransferError.unavailable))
-        failAllSourceEdits()
+        retireSaveSession()
         connection?.cancel()
         connection = newConnection
         latestEdits.removeAll()
+        uploads.removeAll()
         versionThumbnails.removeAll()
         versionOverviewPanelID = nil
         versionCaptureFrame = nil
@@ -335,17 +421,13 @@ final class DialKitInspectorService: ObservableObject {
             self.dropCurrentConnection()
         }
 
-        newConnection.stateUpdateHandler = { [weak self, weak newConnection] state in
-            Task { @MainActor [weak self, weak newConnection] in
-                guard let newConnection else { return }
-                self?.handleConnectionState(state, connection: newConnection)
-            }
-        }
-
         if let initial { handle(.hello(initial)) }
+        else {
+            status = "Connected"
+            requestSnapshot()
+        }
         startHealthCheck(for: newConnection)
         receive(on: newConnection)
-        if initial == nil { newConnection.start(queue: queue) }
     }
 
     private func startHealthCheck(for connection: NWConnection) {
@@ -362,23 +444,13 @@ final class DialKitInspectorService: ObservableObject {
                     self.dropCurrentConnection()
                     return
                 }
+                if let session = self.saveSession, !session.isCurrent {
+                    self.retireSaveSession()
+                    self.note("Save access expired. Reconfigure this checkout to save again.")
+                }
                 self.send(.requestSnapshot)
             }
         }
-    }
-
-    private func inspectCandidate(_ connection: NWConnection) {
-        guard candidates.count < 8 else { connection.cancel(); return }
-        let candidate = Candidate(connection)
-        let key = ObjectIdentifier(connection)
-        candidates[key] = candidate
-        candidate.timeout = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(5)) }
-            catch { return }
-            self?.discardCandidate(key)
-        }
-        receiveCandidate(candidate)
-        connection.start(queue: queue)
     }
 
     private func discardCandidate(_ key: ObjectIdentifier) {
@@ -433,17 +505,33 @@ final class DialKitInspectorService: ObservableObject {
         return preview.id != latest.id && preview.startedAt <= latest.startedAt
     }
 
-    private func handleConnectionState(_ state: NWConnection.State, connection: NWConnection) {
-        guard self.connection === connection else {
+    private func handleConnectionState(_ state: NWConnection.State, connection peer: NWConnection) {
+        if connection === peer {
+            switch state {
+            case .failed, .cancelled: dropCurrentConnection()
+            default: break
+            }
             return
         }
-
+        let key = ObjectIdentifier(peer)
+        guard let candidate = candidates[key] else { return }
         switch state {
         case .ready:
-            status = snapshot.map { "Connected to \($0.appName)" } ?? "Connected"
-            requestSnapshot()
+            guard DialKitSessionKey.authenticated(peer) else { discardCandidate(key); return }
+            if connection == nil {
+                candidates[key] = nil
+                candidate.timeout?.cancel()
+                adopt(peer)
+            } else if snapshot?.previewSession != nil {
+                receiveCandidate(candidate)
+            } else {
+                discardCandidate(key)
+            }
         case .failed, .cancelled:
-            dropCurrentConnection()
+            discardCandidate(key)
+            if connection == nil {
+                lastLog = "Could not authenticate the app. Update DialKit in the app and inspector, then rebuild."
+            }
         default:
             break
         }
@@ -451,7 +539,7 @@ final class DialKitInspectorService: ObservableObject {
 
     private func dropCurrentConnection() {
         finishCopy(.failure(DialKitCopyTransferError.unavailable))
-        failAllSourceEdits()
+        retireSaveSession()
         healthCheck?.cancel()
         healthCheck = nil
         lastSnapshotAt = nil
@@ -460,6 +548,7 @@ final class DialKitInspectorService: ObservableObject {
         connection?.cancel()
         connection = nil
         latestEdits.removeAll()
+        uploads.removeAll()
         versionThumbnails.removeAll()
         versionOverviewPanelID = nil
         versionCaptureFrame = nil
@@ -526,8 +615,29 @@ final class DialKitInspectorService: ObservableObject {
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
             lastSnapshotAt = .now
+            if self.snapshot?.saveCredentialID != snapshot.saveCredentialID ||
+                self.snapshot?.previewSession?.id != snapshot.previewSession?.id {
+                retireSaveSession()
+                if snapshot.saveCredentialID != nil {
+                    let nonce = UUID()
+                    challenge = nonce
+                    send(.saveChallenge(nonce))
+                }
+            }
             self.snapshot = snapshot
             let panelIDs = Set(snapshot.panels.map(\.id))
+            if !uploads.isEmpty {
+                func containsImage(_ path: String, in controls: [DialKitControlSnapshot]) -> Bool {
+                    controls.contains { control in
+                        if case .image = control.kind { return control.path == path }
+                        if case let .group(_, children) = control.kind { return containsImage(path, in: children) }
+                        return false
+                    }
+                }
+                uploads = uploads.filter { address, _ in
+                    snapshot.panels.contains { $0.id == address.panelID && containsImage(address.path, in: $0.controls) }
+                }
+            }
             versionThumbnails = versionThumbnails.filter { panelIDs.contains($0.key) }
             requestedThumbnailPanels.formIntersection(panelIDs)
             for panel in snapshot.panels {
@@ -541,6 +651,8 @@ final class DialKitInspectorService: ObservableObject {
                 }
             }
             status = "Connected to \(snapshot.appName)"
+        case let .sample(id, path, value):
+            samples.send((id, path, value))
         case let .versionCaptureFrame(frame):
             if let frame, [frame.x, frame.y, frame.width, frame.height].allSatisfy({ $0.isFinite }),
                frame.width > 0, frame.height > 0, frame.width <= 32768, frame.height <= 32768,
@@ -554,7 +666,7 @@ final class DialKitInspectorService: ObservableObject {
             guard let panel = snapshot?.panels.first(where: { $0.id == panelID }),
                   presetID == nil || panel.presets.contains(where: { $0.id == presetID }),
                   data == nil || data!.count <= 256 * 1024 else { return }
-            versionThumbnails[panelID, default: [:]][presetID?.uuidString ?? "base"] = data
+            versionThumbnails[panelID, default: [:]][presetID?.uuidString ?? "base"] = ThumbnailResponse(data: data)
             thumbnailRevision &+= 1
         case let .log(text):
             lastLog = text
@@ -568,8 +680,26 @@ final class DialKitInspectorService: ObservableObject {
         case let .copyInstructionFailed(requestID, reason):
             guard copyRequest?.id == requestID else { return }
             finishCopy(.failure(DialKitCopyTransferError.rejected(reason)))
-        case let .sourceEdits(requestID, edits):
-            finishSourceEdits(requestID, .success(edits))
+        case let .saveProof(proof):
+            guard let challenge, let id = snapshot?.saveCredentialID, connection != nil else { return }
+            self.challenge = nil
+            saveSession = SourceSaveSession(registry: saveRegistry, id: id, challenge: challenge, proof: proof)
+            if saveSession == nil { note("Save access unavailable. You can still copy parameters.") }
+        case let .signedSourceEdits(data, proof):
+            guard let session = saveSession, let payload = session.validate(data, proof: proof) else {
+                retireSaveSession()
+                note("Couldn’t verify source changes. You can still copy parameters.")
+                return
+            }
+            guard let pending = sourceEditsRequests[payload.requestID] else { return }
+            guard pending.panelID == payload.panelID, pending.site == payload.site, session.isCurrent else {
+                finishSourceEdits(payload.requestID, .failure(DialKitSourceEditsError.unavailable))
+                return
+            }
+            finishSourceEdits(payload.requestID, .success(payload.edits))
+        case let .sourceEdits(requestID, _):
+            // Never pass a legacy unsigned reply to the file writer.
+            finishSourceEdits(requestID, .failure(DialKitSourceEditsError.unavailable))
         case let .sourceEditsFailed(requestID, reason):
             finishSourceEdits(requestID, .failure(DialKitSourceEditsError.rejected(reason)))
         }

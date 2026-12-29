@@ -73,5 +73,8 @@ public struct DialRoot: View {
                 )
             }
         }
+        #if os(macOS)
+        .focusEffectDisabled()
+        #endif
     }
 }

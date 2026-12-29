@@ -22,6 +22,15 @@ final class DialKitAgentTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testAgentWithholdsHelloWhenInspectorHasTheWrongKey() async throws {
+        let wrong = FakeInspector()
+        try await wrong.start(mismatchedKey: true)
+        defer { wrong.stop() }
+        DialKitAgent.shared.start(appName: "Private", port: wrong.port)
+        try await wrong.waitForAccepts(2)
+        XCTAssertTrue(wrong.helloAppNames.isEmpty)
+    }
+
     func testAppStartedBeforeInspectorEventuallyConnects() async throws {
         let port = inspector.port
         inspector.stop()
@@ -174,6 +183,7 @@ private final class FakeInspector: @unchecked Sendable {
     private let queue = DispatchQueue(label: "FakeInspector")
     private let lock = NSLock()
     private var listener: NWListener?
+    private var credential: DialKitSessionKey.Publication?
     private var connections: [NWConnection] = []
     private var buffers: [ObjectIdentifier: Data] = [:]
     private var _acceptCount = 0
@@ -193,8 +203,9 @@ private final class FakeInspector: @unchecked Sendable {
         return _helloAppNames
     }
 
-    func start(port requestedPort: UInt16? = nil) async throws {
-        let parameters = NWParameters.tcp
+    func start(port requestedPort: UInt16? = nil, mismatchedKey: Bool = false) async throws {
+        let key = DialKitSessionKey()
+        let parameters = (mismatchedKey ? DialKitSessionKey() : key).parameters()
         parameters.allowLocalEndpointReuse = true
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: requestedPort.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
         let listener = try NWListener(using: parameters)
@@ -210,7 +221,10 @@ private final class FakeInspector: @unchecked Sendable {
                 case .ready:
                     listener.stateUpdateHandler = nil
                     self?.port = listener.port?.rawValue ?? 0
-                    continuation.resume()
+                    do {
+                        self?.credential = try key.publish(port: listener.port!.rawValue)
+                        continuation.resume()
+                    } catch { continuation.resume(throwing: error) }
                 case let .failed(error):
                     listener.stateUpdateHandler = nil
                     continuation.resume(throwing: error)
@@ -223,6 +237,7 @@ private final class FakeInspector: @unchecked Sendable {
     }
 
     func stop() {
+        credential = nil
         listener?.cancel()
         listener = nil
         lock.lock()

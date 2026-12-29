@@ -1388,7 +1388,7 @@ private struct DialPanelControlsView: View {
     private var toolbar: some View {
         HStack(spacing: 6) {
             Button {
-                panel.savePreset(named: panel.nextPresetName)
+                panel.newVersion(panel.nextPresetName, nil)
             } label: {
                 Image(systemName: "slider.horizontal.below.square.and.square.filled")
                     .font(.system(size: 14, weight: .semibold))
@@ -1397,6 +1397,7 @@ private struct DialPanelControlsView: View {
                     .background(DialRowBackground(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("New version")
 
             Menu {
                 Picker("Preset", selection: presetSelection) {
@@ -1473,6 +1474,8 @@ private struct DialPanelControlsView: View {
         measurement: Bool
     ) -> AnyView {
         switch control.kind {
+        case .range, .angle, .vector, .anchor, .integer, .progress, .pad, .path, .image, .monitor:
+            return AnyView(Text("\(control.label) · Edit in the Mac inspector").foregroundStyle(.secondary))
         case let .slider(slider):
             return AnyView(DialSliderRow(title: control.label, slider: slider))
         case let .toggle(toggle):

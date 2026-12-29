@@ -37,14 +37,14 @@ final class DialKitPreviewHandoffTests: XCTestCase {
         try await waitUntil { service.listeningPort != nil }
         let port = try XCTUnwrap(service.listeningPort)
         let original = snapshot(time: 100)
-        let paused = Peer(port: port, snapshot: original)
+        let paused = try Peer(port: port, snapshot: original)
         defer { paused.connection.cancel() }
         try await waitUntil { service.snapshot?.id == original.id }
         paused.respondsToRequests = false
         try await waitUntil { service.snapshot == nil }
         XCTAssertEqual(service.status, "Waiting for app")
 
-        let resumed = Peer(port: port, snapshot: original)
+        let resumed = try Peer(port: port, snapshot: original)
         defer { resumed.connection.cancel() }
         try await waitUntil { service.snapshot?.id == original.id }
         try await Task.sleep(for: .milliseconds(450))
@@ -62,17 +62,17 @@ final class DialKitPreviewHandoffTests: XCTestCase {
         let port = try XCTUnwrap(service.listeningPort)
         let original = snapshot(time: 100)
         let replacement = snapshot(time: 200)
-        let old = Peer(port: port, snapshot: original)
+        let old = try Peer(port: port, snapshot: original)
         defer { old.connection.cancel() }
         try await waitUntil { service.snapshot?.id == original.id }
-        let current = Peer(port: port, snapshot: replacement)
+        let current = try Peer(port: port, snapshot: replacement)
         defer { current.connection.cancel() }
         try await waitUntil { service.snapshot?.id == replacement.id }
 
         // Keep the superseded process alive and retry, as Xcode does.
         for competitorSnapshot in [original, snapshot(time: 300, appID: "other.app"),
                                    DialKitSessionSnapshot(appName: "Regular app", panels: [])] {
-            let competitor = Peer(port: port, snapshot: competitorSnapshot)
+            let competitor = try Peer(port: port, snapshot: competitorSnapshot)
             try await Task.sleep(for: .milliseconds(150))
             competitor.connection.cancel()
             XCTAssertEqual(service.snapshot?.id, replacement.id)
@@ -87,11 +87,11 @@ final class DialKitPreviewHandoffTests: XCTestCase {
         // An old process must not reclaim the slot during a restart gap.
         current.connection.cancel()
         try await waitUntil { service.snapshot == nil }
-        let retiredRetry = Peer(port: port, snapshot: original)
+        let retiredRetry = try Peer(port: port, snapshot: original)
         defer { retiredRetry.connection.cancel() }
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertNil(service.snapshot)
-        let reconnected = Peer(port: port, snapshot: replacement)
+        let reconnected = try Peer(port: port, snapshot: replacement)
         defer { reconnected.connection.cancel() }
         try await waitUntil { service.snapshot?.id == replacement.id }
     }
@@ -101,10 +101,10 @@ final class DialKitPreviewHandoffTests: XCTestCase {
         try await waitUntil { service.listeningPort != nil }
         let port = try XCTUnwrap(service.listeningPort)
         let original = snapshot(time: 100)
-        let active = Peer(port: port, snapshot: original)
+        let active = try Peer(port: port, snapshot: original)
         defer { active.connection.cancel() }
         try await waitUntil { service.snapshot?.id == original.id }
-        let silent = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        let silent = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: try DialKitSessionKey(port: port).parameters())
         silent.start(queue: DispatchQueue(label: "Silent preview"))
         defer { silent.cancel() }
         try await Task.sleep(for: .milliseconds(150))
@@ -133,9 +133,9 @@ final class DialKitPreviewHandoffTests: XCTestCase {
         private let snapshot: DialKitSessionSnapshot
         private var buffer = Data()
 
-        init(port: UInt16, snapshot: DialKitSessionSnapshot) {
+        init(port: UInt16, snapshot: DialKitSessionSnapshot) throws {
             self.snapshot = snapshot
-            connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+            connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: try DialKitSessionKey(port: port).parameters())
             connection.start(queue: DispatchQueue(label: "Preview peer"))
             connection.send(content: try! DialKitWireCodec.encode(DialKitAgentMessage.hello(snapshot)), completion: .contentProcessed { _ in })
             receive()

@@ -7,6 +7,7 @@ struct DialSliderEditingState {
     private(set) var isDragging = false
     private(set) var startValue: Double?
     private(set) var pendingValue: Double?
+    private(set) var stretch = 0.0
     private var step = 0.0
     private var pendingAcknowledged = false
     private var hasScrubbed = false
@@ -67,6 +68,12 @@ struct DialSliderEditingState {
         guard let startValue else { return nil }
         self.step = step
         let raw = startValue + translation / max(width, 1) * (range.upperBound - range.lowerBound)
+        // Compress only the visual overshoot. Model values stay within bounds.
+        let span = range.upperBound - range.lowerBound
+        if span > 0 {
+            let excess = (raw - min(range.upperBound, max(range.lowerBound, raw))) / span * width
+            stretch = 7 * excess / (35 + abs(excess))
+        }
         let next = DialNumber.round(raw, step: step, within: range)
         guard next != (pendingValue ?? startValue) else { return nil }
         pendingValue = next
@@ -96,6 +103,7 @@ struct DialSliderEditingState {
     }
 
     mutating func end(remote: Double) {
+        stretch = 0
         isDragging = false
         hasScrubbed = false
         startValue = nil

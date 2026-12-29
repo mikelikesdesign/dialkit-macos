@@ -4,7 +4,7 @@ import DialkitmacOSProtocol
 
 /// Identifies a numeric row independently of SwiftUI's rendered snapshot.
 struct DialSliderValueSource {
-    enum Field { case value, duration, bounce, stiffness, damping, mass, x1, y1, x2, y2 }
+    enum Field: String { case value, duration, bounce, stiffness, damping, mass, x1, y1, x2, y2 }
 
     let panelID: UUID
     let path: String
@@ -30,6 +30,7 @@ struct DialSliderValueSource {
 
     private func value(in kind: DialKitControlKind) -> Double? {
         switch kind {
+        case let .progress(_, _, value): return DialProgressScale.percent(value)
         case let .slider(value, _, _, _, _) where field == .value: return value
         case let .spring(spring):
             switch (spring, field) {

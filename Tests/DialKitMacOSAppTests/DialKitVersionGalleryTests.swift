@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import DialkitmacOSProtocol
 @testable import DialkitmacOSCore
@@ -7,6 +8,57 @@ import DialkitmacOSProtocol
 @MainActor
 final class DialKitVersionGalleryTests: XCTestCase {
     struct Model: Codable, Equatable { var amount = 10.0 }
+
+    func testReconnectWithDraftAndUnavailableNewCaptureKeepsOriginalPreview() async throws {
+        let panel = DialPanelState(name: "Gallery", initial: Model(), controls: [])
+        panel.setThumbnail(Data([10]), for: nil)
+        panel.values.amount = 20
+        let service = DialKitInspectorService(port: nil)
+        try await waitUntil { service.listeningPort != nil }
+        let agent = DialKitAgent(previewAppID: nil)
+        agent.versionThumbnailProvider = { nil }
+        defer { agent.stop() }
+        agent.start(appName: "Gallery Test", port: try XCTUnwrap(service.listeningPort))
+        try await waitUntil { service.thumbnail(panelID: panel.id, presetID: nil) == Data([10]) }
+        service.savePreset(panelID: panel.id, name: "")
+        try await waitUntil { panel.activePresetID != nil }
+        let saved = try XCTUnwrap(panel.activePresetID)
+        try await waitUntil { service.versionThumbnails[panel.id]?[saved.uuidString] != nil }
+        XCTAssertNil(service.thumbnail(panelID: panel.id, presetID: saved))
+        XCTAssertEqual(service.thumbnail(panelID: panel.id, presetID: nil), Data([10]))
+        XCTAssertEqual(panel.values.amount, 20)
+        panel.clearActivePreset()
+        XCTAssertEqual(panel.values.amount, 10)
+    }
+
+    func testNewVersionNeverPublishesDraftAsOriginalPreview() async throws {
+        let panel = DialPanelState(name: "Gallery", initial: Model(), controls: [
+            .slider("amount", keyPath: \.amount, range: 0...100)
+        ])
+        let service = DialKitInspectorService(port: nil)
+        try await waitUntil { service.listeningPort != nil }
+        let agent = DialKitAgent(previewAppID: nil)
+        agent.versionThumbnailProvider = { Data([UInt8(panel.values.amount)]) }
+        defer { agent.stop() }
+        agent.start(appName: "Gallery Test", port: try XCTUnwrap(service.listeningPort))
+        try await waitUntil { service.thumbnail(panelID: panel.id, presetID: nil) == Data([10]) }
+
+        var originalPreviews = [Data]()
+        let subscription = service.$versionThumbnails.sink { images in
+            if let image = images[panel.id]?["base"]?.data { originalPreviews.append(image) }
+        }
+        defer { subscription.cancel() }
+        service.setControlValue(panelID: panel.id, path: "amount", value: .number(80))
+        service.savePreset(panelID: panel.id, name: "")
+        try await waitUntil { panel.activePresetID != nil }
+        let saved = try XCTUnwrap(panel.activePresetID)
+        try await waitUntil { service.thumbnail(panelID: panel.id, presetID: saved) == Data([80]) }
+        XCTAssertEqual(Set(originalPreviews), [Data([10])])
+        service.clearActivePreset(panelID: panel.id)
+        try await waitUntil { panel.activePresetID == nil }
+        XCTAssertEqual(panel.values.amount, 10)
+        XCTAssertEqual(panel.presets.first?.values.amount, 80)
+    }
 
     func testRemoteSaveCaptureRenameSwitchDeleteAndReconnect() async throws {
         let panel = DialPanelState(name: "Gallery", initial: Model(), controls: [
@@ -44,6 +96,7 @@ final class DialKitVersionGalleryTests: XCTestCase {
         service.deletePreset(panelID: panel.id, presetID: id)
         try await waitUntil { service.snapshot?.panels.first?.presets.count == 1 }
         XCTAssertNil(service.thumbnail(panelID: panel.id, presetID: id))
+        XCTAssertEqual(panel.activePresetID, panel.presets.first?.id)
         XCTAssertEqual(panel.values.amount, 10)
     }
 

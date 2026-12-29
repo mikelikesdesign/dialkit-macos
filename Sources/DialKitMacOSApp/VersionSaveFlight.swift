@@ -132,10 +132,10 @@ private struct FlightImage: View, Animatable {
         let swell = 1 + q * sin(.pi * p) * 0.06
         let width = max(1, (source.width + (target.width - source.width) * p) * swell)
         let height = max(1, (source.height + (target.height - source.height) * p) * swell)
-        let radius = max(0, 6 * p)
+        let radius = max(0, DialMetrics.thumbnailRadius * p)
         ZStack {
             Color.white.opacity(shutter)
-            Image(nsImage: image).resizable().opacity(imageOpacity)
+            Image(nsImage: image).resizable().scaledToFill().opacity(imageOpacity)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: radius))

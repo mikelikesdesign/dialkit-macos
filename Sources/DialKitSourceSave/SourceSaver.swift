@@ -1,4 +1,5 @@
 import Foundation
+import DialkitmacOSCore
 import DialkitmacOSProtocol
 import SwiftParser
 import SwiftSyntax
@@ -30,6 +31,16 @@ public struct SourceSaveResult: Equatable, Sendable {
     public var path: String
     public var saved: Bool
     public var reason: String?
+    // Clip names can contain dots and scalar tracks use a shorthand initializer.
+    // Keep the Codable path separate from the display path.
+    fileprivate var components: [String] = []
+    fileprivate var file: URL?
+
+    fileprivate func under(_ prefix: [String]) -> Self {
+        var result = self
+        result.components = prefix + components
+        return result
+    }
 
     public init(key: String, path: String, saved: Bool, reason: String? = nil) {
         self.key = key
@@ -56,6 +67,8 @@ public enum SourceSaveLimits {
 /// value with another one, so the rest of the file is left exactly as it was.
 public final class SourceSaver {
     public let root: URL
+    private let roots: [URL]
+    private let authorized: @Sendable () -> Bool
     private let fileManager = FileManager.default
 
     /// Directories that never hold your own source.
@@ -65,6 +78,15 @@ public final class SourceSaver {
 
     public init(root: URL) {
         self.root = root.resolvingSymlinksInPath().standardizedFileURL
+        self.roots = [self.root]
+        self.authorized = { true }
+    }
+
+    package init(grant: DialKitSaveGrant, authorized: @escaping @Sendable () -> Bool) {
+        // Never re-resolve a registered root to a new symlink target.
+        self.roots = grant.roots.map(\.url)
+        self.root = grant.project.url.deletingLastPathComponent()
+        self.authorized = authorized
     }
 
     public struct Outcome: Sendable {
@@ -73,12 +95,32 @@ public final class SourceSaver {
         public var files: [String]
         /// The panel's file isn't inside the root folder.
         public var outsideProject = false
+
+        package func savedEdits(from edits: [DialKitSourceEdit]) -> [DialKitSourceEdit] {
+            let byKey = Dictionary(grouping: results.filter(\.saved), by: \.key)
+            return edits.compactMap { edit in
+                guard let written = byKey[edit.key] else { return nil }
+                var saved = edit
+                if !written.contains(where: { $0.components.isEmpty }) {
+                    saved.savedPaths = written.map(\.components)
+                    // Also send the merged value for agents predating savedPaths.
+                    saved.new = saved.applying(to: edit.old)
+                }
+                return saved
+            }
+        }
     }
 
     // MARK: - Applying a request
 
     public func apply(_ request: SourceSaveRequest) -> Outcome {
-        let edits = Array(request.edits.prefix(SourceSaveLimits.edits))
+        guard authorized() else { return Outcome(results: [], files: [], outsideProject: true) }
+        guard request.edits.count <= SourceSaveLimits.edits else {
+            return Outcome(results: request.edits.map {
+                SourceSaveResult(key: $0.key, path: $0.key, saved: false, reason: "too many changes")
+            }, files: [])
+        }
+        let edits = request.edits
         let session = Session(saver: self)
         var results: [SourceSaveResult] = []
 
@@ -86,18 +128,28 @@ public final class SourceSaver {
         session.modelQualifier = Self.enclosingTypes(request.type ?? "")
         var siteFile: ParsedFile?
         var initialCall: FunctionCallExprSyntax?
+        var timeline: ExprSyntax?
         var initialProblem: String?
 
         // Only write for a real panel: the request must point at a DialPanelState call in a
         // Swift file under the root, and only that panel's model type can be edited. This keeps
         // a request from changing literals in arbitrary types elsewhere in the project.
         if let path = request.file {
-            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+            guard path.hasPrefix("/"), !path.utf8.contains(0), !path.split(separator: "/").contains("..") else {
+                return Outcome(results: [], files: [], outsideProject: true)
+            }
+            let url = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
             if !contains(url) {
                 return Outcome(results: [], files: [], outsideProject: true)
             } else if let parsed = session.parsed(url) {
                 siteFile = parsed
-                if let call = Self.panelCall(in: parsed, line: request.line ?? 0) {
+                let sites = Self.panelCalls(in: parsed, line: request.line ?? 0)
+                if sites.count > 1 {
+                    initialProblem = "multiple panels at \(url.lastPathComponent):\(request.line ?? 0). Put each declaration on its own line and rebuild"
+                } else if let call = sites.first, call.calledExpression.trimmedDescription.split(separator: ".").last == "DialTimelineState" {
+                    timeline = call.arguments.first { $0.label?.text == "clips" }?.expression
+                    if timeline == nil { initialProblem = "missing timeline clips" }
+                } else if let call = sites.first {
                     let initial = call.arguments.first(where: { $0.label?.text == "initial" })?.expression
                     if let declared = Self.modelTypeName(of: call, initial: initial) {
                         if !typeName.isEmpty, declared != typeName {
@@ -127,6 +179,10 @@ public final class SourceSaver {
                 results.append(SourceSaveResult(key: edit.key, path: edit.key, saved: false, reason: initialProblem))
                 continue
             }
+            if let timeline, let file = siteFile {
+                results += session.writeTimeline(edit.new, old: edit.old, into: timeline, in: file, key: edit.key, path: edit.key, root: true)
+                continue
+            }
             if let initialCall, let file = siteFile,
                let argument = initialCall.arguments.first(where: { $0.label?.text == edit.key }) {
                 results += session.write(edit.new, old: edit.old, into: argument.expression, in: file,
@@ -146,7 +202,7 @@ public final class SourceSaver {
         let failedWrite = written.failed
         if !failedWrite.isEmpty {
             results = results.map { result in
-                guard result.saved, let file = session.fileForResult[result.path], failedWrite[file] != nil else { return result }
+                guard result.saved, let file = result.file, failedWrite[file] != nil else { return result }
                 return SourceSaveResult(key: result.key, path: result.path, saved: false, reason: failedWrite[file])
             }
         }
@@ -156,36 +212,51 @@ public final class SourceSaver {
     // MARK: - Files
 
     func contains(_ url: URL) -> Bool {
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard path.hasPrefix(rootPath), path.hasSuffix(".swift") else { return false }
-        let components = path.dropFirst(rootPath.count).split(separator: "/")
-        return !components.dropLast().contains { $0.hasPrefix(".") || Self.skippedDirectories.contains(String($0)) }
+        let path = url.path
+        guard path.hasSuffix(".swift"), !path.utf8.contains(0),
+              let base = roots.first(where: { path.utf8.starts(with: ($0.path + "/").utf8) }) else { return false }
+        let components = path.dropFirst(base.path.count + 1).split(separator: "/")
+        return !components.contains { $0.hasPrefix(".") || Self.skippedDirectories.contains(String($0)) }
     }
 
     func relativePath(_ url: URL) -> String {
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        return url.path.hasPrefix(rootPath) ? String(url.path.dropFirst(rootPath.count)) : url.path
+        guard url.path.hasPrefix(root.path + "/") else { return url.path }
+        return String(url.path.dropFirst(root.path.count + 1))
     }
 
-    /// Swift files under the root, skipping build output, dependencies and hidden folders.
+    func read(_ url: URL) -> String? {
+        guard contains(url), let bytes = try? SourceFile(url: url).read() else { return nil }
+        return String(data: bytes, encoding: .utf8)
+    }
+
+    /// All explicitly configured folders share a single lookup budget.
     func swiftFiles() -> [URL] {
-        guard let enumerator = fileManager.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
         var files: [URL] = []
-        for case let url as URL in enumerator {
-            if Self.skippedDirectories.contains(url.lastPathComponent) {
-                enumerator.skipDescendants()
-                continue
+        var seen = Set<URL>()
+        for folder in roots {
+            guard authorized(), let enumerator = fileManager.enumerator(
+                at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            for case let url as URL in enumerator {
+                if Self.skippedDirectories.contains(url.lastPathComponent) ||
+                    (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != false {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                let file = url.standardizedFileURL
+                guard contains(file), seen.insert(file).inserted else { continue }
+                files.append(file)
+                if files.count >= SourceSaveLimits.projectFiles { return files }
             }
-            guard url.pathExtension == "swift" else { continue }
-            files.append(url.standardizedFileURL)
-            if files.count >= SourceSaveLimits.projectFiles { break }
         }
         return files
+    }
+
+    fileprivate func replace(_ url: URL, data: Data, original: String) throws {
+        try SourceFile(url: url).replace(with: data, ifUnchanged: Data(original.utf8)) {
+            self.contains(url) && self.authorized()
+        }
     }
 
     // MARK: - Syntax helpers
@@ -218,22 +289,14 @@ public final class SourceSaver {
         return simpleTypeName(name)
     }
 
-    /// The `DialPanelState(...)` call that starts on `line`, or the only one in the file.
-    static func panelCall(in file: ParsedFile, line: Int) -> FunctionCallExprSyntax? {
+    /// A multi-line call can report the line of its last argument on some toolchains.
+    static func panelCalls(in file: ParsedFile, line: Int) -> [FunctionCallExprSyntax] {
         let finder = CallFinder(viewMode: .sourceAccurate)
         finder.walk(file.tree)
         let converter = SourceLocationConverter(fileName: file.url.path, tree: file.tree)
-        let calls = finder.calls
-        if let exact = calls.first(where: { $0.startLocation(converter: converter).line == line }) {
-            return exact
-        }
-        // A multi-line call can report the line of its last argument on some toolchains.
-        if let spanning = calls.first(where: {
+        return finder.calls.filter {
             $0.startLocation(converter: converter).line <= line && $0.endLocation(converter: converter).line >= line
-        }) {
-            return spanning
         }
-        return nil
     }
 }
 
@@ -257,8 +320,6 @@ private final class Session {
     private var replacements: [URL: [Replacement]] = [:]
     private var projectFiles: [URL]?
     private var typeCache: [String: TypeLookup] = [:]
-    /// Which file each saved path was written to, to report write failures.
-    var fileForResult: [String: URL] = [:]
     /// Where the panel's model type is nested, so `Settings.Config` isn't confused with `Badge.Config`.
     var modelQualifier: [String]?
 
@@ -268,9 +329,7 @@ private final class Session {
 
     func parsed(_ url: URL) -> ParsedFile? {
         if let cached = cache[url] { return cached }
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? Int, size <= SourceSaveLimits.fileBytes,
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        guard let text = saver.read(url) else { return nil }
         let file = ParsedFile(url: url, text: text, tree: Parser.parse(source: text))
         cache[url] = file
         return file
@@ -294,9 +353,7 @@ private final class Session {
         var matches: [(ParsedFile, MemberBlockSyntax)] = []
         for url in projectFiles ?? [] {
             // Cheap filter before parsing.
-            guard let data = FileManager.default.contents(atPath: url.path),
-                  data.count <= SourceSaveLimits.fileBytes,
-                  let text = String(data: data, encoding: .utf8),
+            guard let text = saver.read(url),
                   text.contains(name),
                   let file = parsed(url),
                   let members = Self.members(of: name, in: file.tree, qualifier: qualifier) else { continue }
@@ -361,9 +418,12 @@ private final class Session {
     }
 
     func write(_ new: DialKitJSONValue, old: DialKitJSONValue, into expression: ExprSyntax, in file: ParsedFile,
-               typeHint: String?, key: String, path: String) -> [SourceSaveResult] {
+               typeHint: String?, key: String, path: String, optionalTransition: Bool = false) -> [SourceSaveResult] {
         func skip(_ reason: String) -> [SourceSaveResult] {
             [SourceSaveResult(key: key, path: path, saved: false, reason: reason)]
+        }
+        func conflict() -> [SourceSaveResult] {
+            skip("the value in source differs from the running app. Rebuild before saving")
         }
         func replace(with text: String) -> [SourceSaveResult] {
             let start = expression.positionAfterSkippingLeadingTrivia.utf8Offset
@@ -371,8 +431,17 @@ private final class Session {
             if expression.trimmedDescription != text {
                 replacements[file.url, default: []].append(Replacement(start: start, end: end, text: text))
             }
-            fileForResult[path] = file.url
-            return [SourceSaveResult(key: key, path: path, saved: true)]
+            var result = SourceSaveResult(key: key, path: path, saved: true)
+            result.file = file.url
+            return [result]
+        }
+
+        // The commit guard covers changes during this save. Also check the
+        // literal against the app's baseline for changes made since launch.
+        func writeLiteral(_ current: DialKitJSONValue?, as text: String) -> [SourceSaveResult] {
+            if current == new { return replace(with: expression.trimmedDescription) }
+            guard current == old else { return conflict() }
+            return replace(with: text)
         }
 
         switch new {
@@ -383,30 +452,34 @@ private final class Session {
             guard let text = SwiftLiteral.number(value, preferInteger: literal.isInteger) else {
                 return skip("\(value) can't be written as a Swift number")
             }
-            return replace(with: text)
+            return writeLiteral(.number(literal.value), as: text)
 
         case let .bool(value):
             guard expression.is(BooleanLiteralExprSyntax.self) else {
                 return skip("its value in code isn't `true` or `false`")
             }
-            return replace(with: value ? "true" : "false")
+            return writeLiteral(.bool(expression.trimmedDescription == "true"), as: value ? "true" : "false")
 
         case let .string(value):
+            guard !value.lowercased().hasPrefix("data:image/") else { return skip("uploaded images stay local") }
             guard let literal = expression.as(StringLiteralExprSyntax.self),
                   literal.openingQuote.tokenKind == .stringQuote,
                   literal.segments.allSatisfy({ $0.is(StringSegmentSyntax.self) }) else {
                 return skip("its value in code isn't a plain string literal")
             }
-            return replace(with: SwiftLiteral.string(value))
+            return writeLiteral(literal.representedLiteralValue.map(DialKitJSONValue.string), as: SwiftLiteral.string(value))
 
         case .object:
             let text = expression.trimmedDescription
             if let motion = SwiftLiteral.motion(new) {
+                if optionalTransition, expression.is(NilLiteralExprSyntax.self) {
+                    return writeLiteral(.null, as: motion)
+                }
                 let explicitType = ["DialSpring", "DialTransition"].first { text.hasPrefix($0) }
                 guard text.hasPrefix(".") || explicitType != nil else {
                     return skip("its value in code isn't a DialSpring or DialTransition value DialKit can replace")
                 }
-                return replace(with: (explicitType ?? "") + motion)
+                return writeLiteral(motionLiteral(expression, expected: new), as: (explicitType ?? "") + motion)
             }
             guard case let .object(newFields) = new else { return skip("unsupported value") }
             let oldFields: [String: DialKitJSONValue]
@@ -431,10 +504,10 @@ private final class Session {
                 let fieldOld = oldFields[field] ?? .null
                 if let argument = call.arguments.first(where: { $0.label?.text == field }) {
                     results += write(fieldNew, old: fieldOld, into: argument.expression, in: file,
-                                     typeHint: nil, key: key, path: fieldPath)
+                                     typeHint: nil, key: key, path: fieldPath).map { $0.under([field]) }
                 } else if let typeName {
                     results += writeDefault(fieldNew, old: fieldOld, property: field, ofType: typeName,
-                                            preferring: file, key: key, path: fieldPath)
+                                            preferring: file, key: key, path: fieldPath).map { $0.under([field]) }
                 } else {
                     results.append(SourceSaveResult(key: key, path: fieldPath, saved: false,
                                               reason: "couldn't tell which type its value creates"))
@@ -442,9 +515,194 @@ private final class Session {
             }
             return results
 
-        case .null, .array:
+        case let .array(values):
+            guard case let .array(previous) = old, previous.count == values.count, (2...4).contains(values.count),
+                  values.allSatisfy({ if case .number = $0 { return true }; return false }) else {
+                return skip("expected a numeric pair or vector")
+            }
+            let elements: [ExprSyntax]
+            if let array = expression.as(ArrayExprSyntax.self) {
+                elements = array.elements.map(\.expression)
+            } else if let point = expression.as(FunctionCallExprSyntax.self),
+                      ["CGPoint", "CGPoint.init", ".init"].contains(point.calledExpression.trimmedDescription),
+                      point.arguments.compactMap({ $0.label?.text }) == ["x", "y"] {
+                elements = point.arguments.map(\.expression)
+            } else { return skip("expected an array literal or CGPoint") }
+            let numbers = elements.compactMap(NumberLiteral.init)
+            guard elements.count == values.count, numbers.count == values.count else {
+                return skip("coordinates must be number literals")
+            }
+            // A vector is reported as one property. Validate every coordinate
+            // before scheduling any replacements.
+            for i in numbers.indices {
+                let current = DialKitJSONValue.number(numbers[i].value)
+                guard current == previous[i] || current == values[i] else { return conflict() }
+            }
+            for i in elements.indices where previous[i] != values[i] {
+                _ = write(values[i], old: previous[i], into: elements[i], in: file, typeHint: nil, key: key, path: path)
+            }
+            var result = SourceSaveResult(key: key, path: path, saved: true)
+            result.file = file.url
+            return [result]
+        case .null:
+            if optionalTransition {
+                if expression.is(NilLiteralExprSyntax.self) { return replace(with: "nil") }
+                return writeLiteral(motionLiteral(expression, expected: old), as: "nil")
+            }
             return skip("DialKit can't write this kind of value yet")
         }
+    }
+
+    // Stay within the literal clips dictionary. Never follow a computed timeline
+    // into another declaration or rewrite the containing expression.
+    func writeTimeline(_ new: DialKitJSONValue, old: DialKitJSONValue, into expression: ExprSyntax, in file: ParsedFile,
+                       key: String, path: String, root: Bool = false) -> [SourceSaveResult] {
+        func skip(_ path: String) -> [SourceSaveResult] {
+            [SourceSaveResult(key: key, path: path, saved: false, reason: "expected an explicit timeline literal")]
+        }
+        func child(_ name: String) -> ExprSyntax? {
+            if let dictionary = expression.as(DictionaryExprSyntax.self),
+               case let .elements(entries) = dictionary.content {
+                return entries.first { $0.key.trimmedDescription == SwiftLiteral.string(name) }?.value
+            }
+            guard !root, let call = expression.as(FunctionCallExprSyntax.self),
+                  ["DialClip", "DialStep", "DialTrack", ".init"].contains(call.calledExpression.trimmedDescription) else { return nil }
+            return call.arguments.first { $0.label?.text == name }?.expression
+        }
+        if root {
+            guard let target = child(key) else { return skip(path) }
+            return writeTimeline(new, old: old, into: target, in: file, key: key, path: path)
+        }
+        if case let .array(values) = new, case let .array(previous) = old,
+           let array = expression.as(ArrayExprSyntax.self), values.count == previous.count, values.count == array.elements.count {
+            let elements = Array(array.elements)
+            return values.indices.filter { values[$0] != previous[$0] }.flatMap { i in
+                writeTimeline(values[i], old: previous[i], into: elements[i].expression, in: file, key: key, path: "\(path)[\(i)]")
+                    .map { $0.under([String(i)]) }
+            }
+        }
+        if case var .object(fields) = new, SwiftLiteral.motion(new) == nil, case var .object(previous) = old {
+            let call = expression.as(FunctionCallExprSyntax.self)
+            let constructor = call?.calledExpression.trimmedDescription
+            let labels = call?.arguments.compactMap { $0.label?.text } ?? []
+            // A scalar track encodes the convenience initializer as a single step.
+            let isScalarTrack = (constructor == "DialTrack" || constructor == ".init") && labels.contains("to")
+                && labels.contains("from") && !labels.contains("steps") && fields["delay"] != nil
+            if isScalarTrack {
+                func flatten(_ fields: inout [String: DialKitJSONValue]) -> Bool {
+                    guard case let .array(steps)? = fields["steps"], steps.count == 1,
+                          case let .object(step) = steps[0], case let .object(to)? = step["to"],
+                          let value = to["value"], let duration = step["duration"] else { return false }
+                    fields["steps"] = nil
+                    fields["to"] = value
+                    fields["duration"] = duration
+                    fields["transition"] = step["transition"]
+                    return true
+                }
+                guard flatten(&fields), flatten(&previous) else { return skip(path) }
+            }
+            var results = [SourceSaveResult]()
+            var missing = [String: DialKitJSONValue]()
+            func components(_ name: String) -> [String] {
+                guard isScalarTrack else { return [name] }
+                switch name {
+                case "to": return ["steps", "0", "to", "value"]
+                case "duration", "transition": return ["steps", "0", name]
+                default: return [name]
+                }
+            }
+            // Codable omits a nil step transition. Saving an earlier version
+            // must clear the override so the step inherits the clip again.
+            let isStep = constructor == "DialStep" || (constructor == ".init" && labels.contains("duration")
+                && labels.contains("to") && !labels.contains("from") && fields["at"] == nil)
+            let isClip = constructor == "DialClip" || (constructor == ".init" && fields["at"] != nil)
+            // Removing an explicit argument after launch is also a source edit.
+            func implicitValue(_ name: String) -> DialKitJSONValue? {
+                switch name {
+                case "at", "delay": return .number(0)
+                case "loop": return .bool(false)
+                case "transition": return isClip ? DialKitJSONValue(encoding: DialClip().transition) : .null
+                case "duration" where isClip:
+                    let curve = previous["transition"]?.decode(as: DialTransition.self) ?? DialClip().transition
+                    return .number(DialClip(transition: curve).duration)
+                default: return nil
+                }
+            }
+            for name in Set(fields.keys).union(previous.keys).sorted() where fields[name] != previous[name] {
+                if name == "transition", isStep || isScalarTrack, let target = child(name) {
+                    results += write(fields[name] ?? .null, old: previous[name] ?? .null, into: target, in: file,
+                                     typeHint: nil, key: key, path: path + "." + name, optionalTransition: true)
+                        .map { $0.under(components(name)) }
+                    continue
+                }
+                guard let field = fields[name] else {
+                    results += skip(path + "." + name)
+                    continue
+                }
+                if let target = child(name) {
+                    results += writeTimeline(field, old: previous[name] ?? .null, into: target, in: file,
+                                             key: key, path: path + "." + name)
+                        .map { $0.under(components(name)) }
+                } else if let implicit = implicitValue(name), implicit != (previous[name] ?? .null) {
+                    results.append(SourceSaveResult(key: key, path: path + "." + name, saved: false,
+                                                    reason: "the argument was removed in source. Rebuild before saving"))
+                } else { missing[name] = field }
+            }
+            if !missing.isEmpty, let call, let constructor,
+               ["DialClip", "DialStep", "DialTrack", ".init"].contains(constructor) {
+                let order: [String]
+                if isClip {
+                    order = ["at", "duration", "from", "to", "transition", "loop", "steps", "props"]
+                } else if constructor == "DialTrack" || (constructor == ".init" && fields["delay"] != nil) {
+                    order = ["delay", "from", "to", "duration", "transition", "steps"]
+                } else {
+                    order = ["duration", "to", "transition"]
+                }
+                if let paren = call.rightParen, labels.count == call.arguments.count,
+                   labels.allSatisfy(order.contains), !call.hasError {
+                    // Insert only known optional labels, in Swift parameter order.
+                    // Group adjacent insertions so their order never depends on sort stability.
+                    var additions = [Int: [String]]()
+                    for (index, name) in order.enumerated() {
+                        guard let field = missing[name] else { continue }
+                        let text: String?
+                        switch (name, field) {
+                        case ("at", .number(let n)), ("delay", .number(let n)), ("duration", .number(let n)):
+                            text = SwiftLiteral.number(n, preferInteger: true)
+                        case ("loop", .bool(let loop)): text = loop ? "true" : "false"
+                        case ("transition", _):
+                            let motion = SwiftLiteral.motion(field)
+                            text = motion?.hasPrefix(".spring(") == true || motion?.hasPrefix(".easing(") == true ? motion : nil
+                        default: text = nil
+                        }
+                        guard let text else { continue }
+                        let following = call.arguments.first { arg in
+                            guard let label = arg.label?.text, let position = order.firstIndex(of: label) else { return false }
+                            return position > index
+                        }
+                        let offset = following?.positionAfterSkippingLeadingTrivia.utf8Offset
+                            ?? paren.positionAfterSkippingLeadingTrivia.utf8Offset
+                        additions[offset, default: []].append(name + ": " + text)
+                        missing[name] = nil
+                        let subpath = path + "." + name
+                        var result = SourceSaveResult(key: key, path: subpath, saved: true)
+                        result.file = file.url
+                        results.append(result.under(components(name)))
+                    }
+                    for (offset, args) in additions {
+                        let appending = offset == paren.positionAfterSkippingLeadingTrivia.utf8Offset
+                        let prefix = appending && !labels.isEmpty && call.arguments.last?.trailingComma == nil ? ", " : ""
+                        let text = prefix + args.joined(separator: ", ") + (appending ? "" : ", ")
+                        replacements[file.url, default: []].append(Replacement(start: offset, end: offset, text: text))
+                    }
+                }
+            }
+            for name in missing.keys.sorted() { results += skip(path + "." + name) }
+            return results
+        }
+        guard !expression.is(DictionaryExprSyntax.self) else { return skip(path) }
+        if case .object = new, SwiftLiteral.motion(new) == nil { return skip(path) }
+        return write(new, old: old, into: expression, in: file, typeHint: nil, key: key, path: path)
     }
 
     // MARK: Writing files
@@ -466,7 +724,7 @@ private final class Session {
                 failed[url] = "two values pointed at the same code in \(saver.relativePath(url))"
                 continue
             }
-            guard let current = try? String(contentsOf: url, encoding: .utf8), current == file.text else {
+            guard let current = saver.read(url), current == file.text else {
                 failed[url] = "\(saver.relativePath(url)) changed on disk while saving; try again"
                 continue
             }
@@ -475,7 +733,7 @@ private final class Session {
                 bytes.replaceSubrange(edit.start..<edit.end, with: Array(edit.text.utf8))
             }
             do {
-                try Data(bytes).write(to: url, options: .atomic)
+                try saver.replace(url, data: Data(bytes), original: file.text)
                 written.append(url)
             } catch {
                 failed[url] = "couldn't write \(saver.relativePath(url)): \(error.localizedDescription)"
@@ -489,6 +747,7 @@ private final class Session {
 
 private struct NumberLiteral {
     let isInteger: Bool
+    let value: Double
 
     init?(_ expression: ExprSyntax) {
         var inner = expression
@@ -502,7 +761,59 @@ private struct NumberLiteral {
         } else {
             return nil
         }
+        let text = inner.trimmedDescription.replacingOccurrences(of: "_", with: "")
+        let magnitude: Double?
+        if text.hasPrefix("0b") { magnitude = UInt64(text.dropFirst(2), radix: 2).map(Double.init) }
+        else if text.hasPrefix("0o") { magnitude = UInt64(text.dropFirst(2), radix: 8).map(Double.init) }
+        else { magnitude = Double(text) }
+        guard let magnitude, magnitude.isFinite else { return nil }
+        value = expression.is(PrefixOperatorExprSyntax.self) ? -magnitude : magnitude
     }
+}
+
+// Read only the literal constructors we can write. A computed argument, even
+// inside a familiar constructor, must survive a save untouched.
+private func motionLiteral(_ expression: ExprSyntax, expected: DialKitJSONValue) -> DialKitJSONValue? {
+    func arguments(_ expr: ExprSyntax, _ names: [String], _ labels: [String]) -> [ExprSyntax]? {
+        guard let call = expr.as(FunctionCallExprSyntax.self), !call.hasError,
+              names.contains(call.calledExpression.trimmedDescription),
+              call.arguments.map({ $0.label?.text ?? "" }) == labels else { return nil }
+        return call.arguments.map(\.expression)
+    }
+    func spring(_ expr: ExprSyntax) -> DialSpring? {
+        if [".default", "DialSpring.default"].contains(expr.trimmedDescription) { return .default }
+        if let args = arguments(expr, [".time", "DialSpring.time"], ["duration", "bounce"]),
+           let duration = NumberLiteral(args[0]), let bounce = NumberLiteral(args[1]) {
+            return .time(duration: duration.value, bounce: bounce.value)
+        }
+        if let args = arguments(expr, [".physics", "DialSpring.physics"], ["stiffness", "damping", "mass"]),
+           let k = NumberLiteral(args[0]), let d = NumberLiteral(args[1]), let m = NumberLiteral(args[2]) {
+            return .physics(stiffness: k.value, damping: d.value, mass: m.value)
+        }
+        return nil
+    }
+    func bezier(_ expr: ExprSyntax) -> DialBezier? {
+        if [".standard", "DialBezier.standard"].contains(expr.trimmedDescription) { return .standard }
+        guard let args = arguments(expr, [".init", "DialBezier", "DialBezier.init"], ["x1", "y1", "x2", "y2"]),
+              let x1 = NumberLiteral(args[0]), let y1 = NumberLiteral(args[1]),
+              let x2 = NumberLiteral(args[2]), let y2 = NumberLiteral(args[3]) else { return nil }
+        return DialBezier(x1: x1.value, y1: y1.value, x2: x2.value, y2: y2.value)
+    }
+    if expected.decode(as: DialSpring.self) != nil {
+        guard let value = spring(expression) else { return nil }
+        return DialKitJSONValue(encoding: value)
+    }
+    if [".default", "DialTransition.default"].contains(expression.trimmedDescription) {
+        return DialKitJSONValue(encoding: DialTransition.default)
+    }
+    if let args = arguments(expression, [".spring", "DialTransition.spring"], [""]), let value = spring(args[0]) {
+        return DialKitJSONValue(encoding: DialTransition.spring(value))
+    }
+    if let args = arguments(expression, [".easing", "DialTransition.easing"], ["duration", "bezier"]),
+       let duration = NumberLiteral(args[0]), let curve = bezier(args[1]) {
+        return DialKitJSONValue(encoding: DialTransition.easing(duration: duration.value, bezier: curve))
+    }
+    return nil
 }
 
 public enum SwiftLiteral {
@@ -587,7 +898,8 @@ private final class CallFinder: SyntaxVisitor {
         let called = node.calledExpression.trimmedDescription
         let base = called.split(separator: "<").first.map(String.init) ?? called
         let labels = Set(node.arguments.compactMap { $0.label?.text })
-        if base == "DialPanelState" || base.hasSuffix(".DialPanelState")
+        if base == "DialTimelineState" || base.hasSuffix(".DialTimelineState")
+            || base == "DialPanelState" || base.hasSuffix(".DialPanelState")
             || (labels.contains("initial") && labels.contains("controls")) {
             calls.append(node)
         }
