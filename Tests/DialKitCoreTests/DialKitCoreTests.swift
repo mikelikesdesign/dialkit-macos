@@ -54,6 +54,20 @@ final class DialKitCoreTests: XCTestCase {
         XCTAssertEqual(Int(dialDoubleValue: -4.6), -5)
     }
 
+    func testStepperSnapsExactlyAcrossFullIntegerRange() {
+        struct Model: Codable, Equatable { var value = Int.min + 1 }
+        let panel = DialPanelState(name: "Stepper", initial: Model(), controls: [
+            .stepper("value", keyPath: \.value, range: Int.min...Int.max, step: 4)
+        ])
+        XCTAssertEqual(panel.values.value, Int.min)
+        panel.setValue("value", Int.min + 2)
+        XCTAssertEqual(panel.values.value, Int.min + 4)
+        panel.setValue("value", Int.max - 2)
+        XCTAssertEqual(panel.values.value, Int.max - 3)
+        panel.setValue("value", Int.max)
+        XCTAssertEqual(panel.values.value, Int.max)
+    }
+
     func testLargeIntegerSliderInitializationAndEditsKeepTypedBounds() {
         struct Model: Codable, Equatable { var value: Int }
         for range in [0...Int.max, Int.min...0, (Int.max - 1)...(Int.max - 1),

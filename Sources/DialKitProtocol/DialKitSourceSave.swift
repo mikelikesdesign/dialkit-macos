@@ -10,9 +10,20 @@ public enum DialKitJSONValue: Codable, Equatable, Sendable {
     case null
     case bool(Bool)
     case number(Double)
+    // Keep integer tokens outside Double's consecutive range exact, including
+    // untouched fields when a save acknowledgement rebuilds the whole model.
+    case integer(Int64)
+    case unsignedInteger(UInt64)
     case string(String)
     case array([DialKitJSONValue])
     case object([String: DialKitJSONValue])
+
+    package var isNumber: Bool {
+        switch self {
+        case .number, .integer, .unsignedInteger: return true
+        default: return false
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -21,7 +32,13 @@ public enum DialKitJSONValue: Codable, Equatable, Sendable {
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
         } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
+            if abs(value) >= 0x1p53, let integer = try? container.decode(Int64.self) {
+                self = .integer(integer)
+            } else if value >= 0x1p63, let integer = try? container.decode(UInt64.self) {
+                self = .unsignedInteger(integer)
+            } else {
+                self = .number(value)
+            }
         } else if let value = try? container.decode(String.self) {
             self = .string(value)
         } else if let value = try? container.decode([DialKitJSONValue].self) {
@@ -37,6 +54,8 @@ public enum DialKitJSONValue: Codable, Equatable, Sendable {
         case .null: try container.encodeNil()
         case let .bool(value): try container.encode(value)
         case let .number(value): try container.encode(value)
+        case let .integer(value): try container.encode(value)
+        case let .unsignedInteger(value): try container.encode(value)
         case let .string(value): try container.encode(value)
         case let .array(value): try container.encode(value)
         case let .object(value): try container.encode(value)

@@ -14,14 +14,14 @@ private struct SourceLiterals: Codable, Equatable {
               let effective = DialKitJSONValue(encoding: normalized) else { return }
         func collect(_ raw: DialKitJSONValue, _ effective: DialKitJSONValue, path: [String]) {
             switch (raw, effective) {
-            case (.number, .number), (.string, .string):
+            case (_, _) where raw.isNumber && effective.isNumber, (.string, .string):
                 if raw != effective { declared[path] = raw }
             case let (.array(values), .array(defaults)):
                 // The saver validates and acknowledges a range, vector or
                 // CGPoint as a single property, including every coordinate.
                 guard values != defaults, values.count == defaults.count,
                       (2...4).contains(values.count),
-                      values.allSatisfy({ if case .number = $0 { return true }; return false }) else { return }
+                      values.allSatisfy(\.isNumber) else { return }
                 declared[path] = raw
             case let (.object(fields), .object(defaults)):
                 for (key, value) in fields {
@@ -33,28 +33,61 @@ private struct SourceLiterals: Codable, Equatable {
         collect(raw, effective, path: [])
     }
 
-    func expected(_ old: DialKitJSONValue, changingTo new: DialKitJSONValue, path: [String]) -> DialKitJSONValue {
+    func prepare(old: inout DialKitJSONValue, new: inout DialKitJSONValue, path: [String]) {
         // Leave unchanged siblings alone so saving one field cannot rewrite
         // another field just because its display value was rounded.
-        guard !declared.isEmpty, old != new else { return old }
-        if let literal = declared[path], !written.contains(path) { return literal }
-        guard case var .object(fields) = old, case let .object(updates) = new else { return old }
-        for (key, value) in updates {
-            if let previous = fields[key] {
-                fields[key] = expected(previous, changingTo: value, path: path + [key])
+        guard !declared.isEmpty, old != new else { return }
+        if let literal = declared[path], !written.contains(path) {
+            guard case let .array(raw) = literal else { old = literal; return }
+            guard case var .array(previous) = old, case var .array(next) = new,
+                  raw.count == previous.count, raw.count == next.count else { return }
+            // Validate the entire literal, but leave untouched coordinates at
+            // their original precision on both sides of the source edit.
+            for i in raw.indices where !written.contains(path + [String(i)]) {
+                if previous[i] == next[i] { next[i] = raw[i] }
+                previous[i] = raw[i]
             }
+            old = .array(previous)
+            new = .array(next)
+            return
         }
-        return .object(fields)
+        guard case var .object(fields) = old, case var .object(updates) = new else { return }
+        for (key, var next) in updates {
+            guard var previous = fields[key], previous != next else { continue }
+            prepare(old: &previous, new: &next, path: path + [key])
+            fields[key] = previous
+            updates[key] = next
+        }
+        old = .object(fields)
+        new = .object(updates)
     }
 
-    mutating func acknowledge(_ edits: [DialKitSourceEdit]) {
-        guard !declared.isEmpty else { return }
-        for edit in edits {
-            for relative in edit.savedPaths ?? [[]] {
-                let path = [edit.key] + relative
-                if declared[path] != nil { written.insert(path) }
+    mutating func acknowledge(_ edit: DialKitSourceEdit) -> DialKitSourceEdit {
+        guard !declared.isEmpty else { return edit }
+        var saved = edit
+        saved.savedPaths = (edit.savedPaths ?? [[]]).flatMap { relative -> [[String]] in
+            let path = [edit.key] + relative
+            guard let literal = declared[path] else { return [relative] }
+            guard case .array = literal else {
+                written.insert(path)
+                return [relative]
+            }
+            var old = edit.old, new = edit.new
+            for key in relative {
+                guard case let .object(fields) = old, case let .object(updates) = new,
+                      let before = fields[key], let after = updates[key] else { return [] }
+                old = before
+                new = after
+            }
+            guard case let .array(before) = old, case let .array(after) = new,
+                  before.count == after.count else { return [] }
+            // Only merge coordinates that changed into the normalized model.
+            return before.indices.filter { before[$0] != after[$0] }.map { i in
+                written.insert(path + [String(i)])
+                return relative + [String(i)]
             }
         }
+        return saved
     }
 }
 
@@ -549,7 +582,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     package func sourceEdits() -> [DialKitSourceEdit] {
         dialKitSourceEdits(values: values, defaults: sourceDefaults).map { edit in
             var edit = edit
-            edit.old = sourceLiterals.expected(edit.old, changingTo: edit.new, path: [edit.key])
+            sourceLiterals.prepare(old: &edit.old, new: &edit.new, path: [edit.key])
             edit.presetID = activePresetID
             return edit
         }
@@ -558,6 +591,9 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     /// Record what the inspector wrote: the values that were sent, not the current
     /// ones, which may have moved on while the save was in flight.
     package func markSourceSaved(_ edits: [DialKitSourceEdit]) {
+        guard !edits.isEmpty else { return }
+        var literals = sourceLiterals
+        let edits = edits.map { literals.acknowledge($0) }
         func applyingEdits(to model: Model) -> Model? {
             guard case var .object(fields)? = DialKitJSONValue(encoding: model) else { return nil }
             for edit in edits {
@@ -565,9 +601,9 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             }
             return DialKitJSONValue.object(fields).decode(as: Model.self)
         }
-        guard !edits.isEmpty, let merged = applyingEdits(to: sourceDefaults) else { return }
+        guard let merged = applyingEdits(to: sourceDefaults) else { return }
         sourceDefaults = merged
-        sourceLiterals.acknowledge(edits)
+        sourceLiterals = literals
         // Switching already kept the outgoing edits. Only advance the current
         // version's baseline for fields actually written from this selection.
         if edits.allSatisfy({ $0.presetID == activePresetID }),

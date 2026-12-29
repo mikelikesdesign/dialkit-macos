@@ -131,9 +131,20 @@ public extension DialControl {
         _ path: String, _ key: WritableKeyPath<Model, Int>, _ label: String?,
         _ range: ClosedRange<Int>, _ step: Int, _ unit: String?, seed: Bool
     ) -> Self {
-        let axis = DialAxis(Double(range.lowerBound)...Double(range.upperBound), step: Double(max(1, step)), unit: unit)
+        let step = max(1, step)
+        let axis = DialAxis(Double(range.lowerBound)...Double(range.upperBound), step: Double(step), unit: unit)
         return field(
-            path, key, label, normalize: { value, _ in Int(exactly: axis.snap(Double(value))) },
+            path, key, label, normalize: { value, _ in
+                let clamped = min(max(value, range.lowerBound), range.upperBound)
+                guard step > 1 else { return clamped }
+                // The nonnegative distance can span the entire unsigned range.
+                let offset = UInt(bitPattern: clamped &- range.lowerBound)
+                let remainder = Int(offset % UInt(step))
+                let up = step - remainder
+                if remainder < up { return clamped - remainder }
+                let (rounded, overflow) = clamped.addingReportingOverflow(up)
+                return overflow ? range.upperBound : min(rounded, range.upperBound)
+            },
             random: { _, _ in Int.random(in: range) }
         ) { value, _ in .integer(axis, seed: seed, value) }
     }
