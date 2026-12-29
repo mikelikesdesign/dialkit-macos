@@ -9,7 +9,9 @@ final class DialKitInspectorService: ObservableObject {
     @Published private(set) var status = "Waiting for app"
     @Published private(set) var lastLog: String?
 
-    @Published private(set) var versionThumbnails: [UUID: [String: Data]] = [:]
+    // An unavailable capture is a completed response, distinct from one still in flight.
+    struct ThumbnailResponse { let data: Data? }
+    @Published private(set) var versionThumbnails: [UUID: [String: ThumbnailResponse]] = [:]
     private(set) var versionCaptureFrame: CGRect?
     @Published private(set) var thumbnailRevision = 0
     @Published private(set) var versionOverviewPanelID: UUID?
@@ -21,7 +23,7 @@ final class DialKitInspectorService: ObservableObject {
     private var requestedThumbnailPanels: Set<UUID> = []
 
     func thumbnail(panelID: UUID, presetID: UUID?) -> Data? {
-        versionThumbnails[panelID]?[presetID?.uuidString ?? "base"]
+        versionThumbnails[panelID]?[presetID?.uuidString ?? "base"]?.data
     }
 
     func captureVersionThumbnail(panelID: UUID) {
@@ -554,7 +556,7 @@ final class DialKitInspectorService: ObservableObject {
             guard let panel = snapshot?.panels.first(where: { $0.id == panelID }),
                   presetID == nil || panel.presets.contains(where: { $0.id == presetID }),
                   data == nil || data!.count <= 256 * 1024 else { return }
-            versionThumbnails[panelID, default: [:]][presetID?.uuidString ?? "base"] = data
+            versionThumbnails[panelID, default: [:]][presetID?.uuidString ?? "base"] = ThumbnailResponse(data: data)
             thumbnailRevision &+= 1
         case let .log(text):
             lastLog = text

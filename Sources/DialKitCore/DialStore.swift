@@ -12,7 +12,9 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
     private var presetsProvider: (() -> [DialPresetSummary])?
     private var activePresetProvider: (() -> UUID?)?
     private var nextPresetNameProvider: (() -> String)?
-    private var savePresetHandler: ((String) -> Void)?
+    package var newVersion: (String, Data?) -> Void = { _, _ in }
+    package var hasEdits: () -> Bool = { false }
+    package var keepEdits: () -> Void = {}
     private var loadPresetHandler: ((UUID) -> Void)?
     private var clearPresetHandler: (() -> Void)?
     private var deletePresetHandler: ((UUID) -> Void)?
@@ -71,10 +73,6 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
         accordionExpandedStates = accordionExpandedStates.filter { validIDs.contains($0.key) }
     }
 
-    package func savePreset(named name: String) {
-        savePresetHandler?(name)
-    }
-
     package func loadPreset(id: UUID) {
         loadPresetHandler?(id)
     }
@@ -97,7 +95,9 @@ package final class AnyDialPanelBox: ObservableObject, Identifiable {
         presetsProvider = { [weak state] in state?.presetSummaries ?? [] }
         activePresetProvider = { [weak state] in state?.activePresetID }
         nextPresetNameProvider = { [weak state] in state?.nextPresetName ?? "V2" }
-        savePresetHandler = { [weak state] name in state?.savePreset(named: name) }
+        newVersion = { [weak state] name, thumbnail in state?.newVersion(named: name, thumbnail: thumbnail) }
+        hasEdits = { [weak state] in state?.hasEdits ?? false }
+        keepEdits = { [weak state] in state?.keepEdits() }
         loadPresetHandler = { [weak state] id in state?.loadPreset(id: id) }
         clearPresetHandler = { [weak state] in state?.clearActivePreset() }
         deletePresetHandler = { [weak state] id in state?.deletePreset(id: id) }
@@ -184,7 +184,7 @@ public extension DialStore {
             return false
         }
 
-        panel.savePreset(named: name)
+        panel.newVersion(name, nil)
         return true
     }
 

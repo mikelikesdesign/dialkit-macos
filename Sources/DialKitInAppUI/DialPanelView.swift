@@ -1388,7 +1388,7 @@ private struct DialPanelControlsView: View {
     private var toolbar: some View {
         HStack(spacing: 6) {
             Button {
-                panel.savePreset(named: panel.nextPresetName)
+                panel.newVersion(panel.nextPresetName, nil)
             } label: {
                 Image(systemName: "slider.horizontal.below.square.and.square.filled")
                     .font(.system(size: 14, weight: .semibold))
@@ -1397,6 +1397,7 @@ private struct DialPanelControlsView: View {
                     .background(DialRowBackground(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("New version")
 
             Menu {
                 Picker("Preset", selection: presetSelection) {

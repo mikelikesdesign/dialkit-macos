@@ -78,6 +78,8 @@ public struct DialKitSourceEdit: Codable, Equatable, Sendable {
     public var key: String
     public var old: DialKitJSONValue
     public var new: DialKitJSONValue
+    /// The selection at the time of the request. A save may finish after a version switch.
+    package var presetID: UUID?
 
     public init(key: String, old: DialKitJSONValue, new: DialKitJSONValue) {
         self.key = key

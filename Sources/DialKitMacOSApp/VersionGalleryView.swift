@@ -59,12 +59,12 @@ struct VersionGalleryView: View {
                         saving = true
                         service.savePreset(panelID: panel.id, name: "")
                     } label: {
-                        Label("Save version", systemImage: "plus")
+                        Label("New version", systemImage: "plus")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(VersionActionStyle(primary: true))
                     .disabled(overview || saving)
-                    .help("Save the current values and a preview")
+                    .help("Move edits into a new version and keep the previous version intact")
 
                     if !panel.presets.isEmpty {
                         Button {
@@ -73,34 +73,29 @@ struct VersionGalleryView: View {
                             VersionGridIcon().frame(width: 14, height: 14).frame(width: 32)
                         }
                         .buttonStyle(VersionActionStyle(selected: overview))
-                        .disabled(panel.supportsAppVersionOverview != true)
+                        .disabled(saving || panel.supportsAppVersionOverview != true)
                         .accessibilityLabel("All versions (\(entries.count))")
                         .help(panel.supportsAppVersionOverview == true ? "All versions (\(entries.count))" : "Rebuild the connected app to use the version overview")
                     }
                 }
-                if !panel.presets.isEmpty {
-                    ContainedVersionScrollView(
-                        documentHeight: documentHeight,
-                        selectedID: panel.activePresetID?.uuidString ?? "base",
-                        selectedRect: selectedThumbnailRect
-                    ) {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
-                                  alignment: .leading, spacing: 10) {
-                            ForEach(entries) { entry in
-                                thumbnail(entry).id(entry.id)
-                            }
+                ContainedVersionScrollView(
+                    documentHeight: documentHeight,
+                    selectedID: panel.activePresetID?.uuidString ?? "base",
+                    selectedRect: selectedThumbnailRect
+                ) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+                              alignment: .leading, spacing: 10) {
+                        ForEach(entries) { entry in
+                            thumbnail(entry).id(entry.id)
                         }
-                        .padding(2)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .environment(\.colorScheme, colorScheme)
                     }
-                    .frame(height: stripHeight)
-                    .onChange(of: panel.activePresetID) { _, id in
-                        if saving && panel.presets.count > countBeforeSave { pendingArrival = id?.uuidString }
-                    }
-                    .onChange(of: panel.presets.count) { _, count in
-                        if saving && count > countBeforeSave { pendingArrival = panel.activePresetID?.uuidString }
-                    }
+                    .padding(2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .environment(\.colorScheme, colorScheme)
+                }
+                .frame(height: stripHeight)
+                .onChange(of: panel.presets.count) { _, count in
+                    if saving && count > countBeforeSave { pendingArrival = panel.presets.last?.id.uuidString }
                 }
                 Rectangle().fill(.primary.opacity(0.10)).frame(height: 1).padding(.top, 2)
             }
@@ -123,17 +118,23 @@ struct VersionGalleryView: View {
     }
 
     private func beginFlightIfReady() {
-        guard saving, let key = pendingArrival, let id = UUID(uuidString: key),
-              let data = service.thumbnail(panelID: panel.id, presetID: id), let target = frames[key] else { return }
+        guard saving, let key = pendingArrival,
+              let response = service.versionThumbnails[panel.id]?[key] else { return }
+        guard !reduceMotion, let data = response.data else {
+            saving = false
+            pendingArrival = nil
+            return
+        }
+        guard let target = frames[key] else { return }
         saving = false
         arrivalLanded = false
-        guard !reduceMotion else { pendingArrival = nil; return }
         flight.start(data: data, source: service.versionCaptureFrame, target: target, onLanding: {
             arrivalLanded = true
         }, onComplete: { pendingArrival = nil })
     }
 
     private func select(_ id: UUID?) {
+        guard !saving, overview || id != panel.activePresetID else { return }
         if let id { service.loadPreset(panelID: panel.id, presetID: id) }
         else { service.clearActivePreset(panelID: panel.id) }
     }
@@ -145,7 +146,7 @@ struct VersionGalleryView: View {
                          hideLabel: pendingArrival == entry.id,
                          select: { select(entry.presetID) },
                          rename: { service.renameVersion(panelID: panel.id, presetID: entry.presetID, name: $0) },
-                         delete: entry.presetID.map { id in { service.deletePreset(panelID: panel.id, presetID: id) } },
+                         delete: overview || saving ? nil : entry.presetID.map { id in { service.deletePreset(panelID: panel.id, presetID: id) } },
                          frame: { frames[entry.id] = $0 })
     }
 

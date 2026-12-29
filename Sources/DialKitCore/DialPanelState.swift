@@ -16,6 +16,8 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     private var versionThumbnails: [String: Data] = [:]
     private let persistenceKey: String?
 
+    private var selectedSnapshot: Model?
+    private var selectedThumbnail: Data?
     private var baseValues: Model
     /// The values your code declares, so Save changes writes only what differs.
     private var sourceDefaults: Model
@@ -91,6 +93,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         self.panelBox = AnyDialPanelBox(id: id)
         self._values.bind(to: self)
         restoreVersions()
+        if selectedSnapshot == nil { rememberSelection() }
         self.panelBox.bind(to: self)
         DialStore.shared.register(panelBox)
     }
@@ -158,40 +161,84 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
             self.name = name
         }
         applyInternalValueChange(nextValues)
+        if var previous = selectedSnapshot {
+            for control in controls { control.node.normalize(current: &previous, fallback: normalizedFallback) }
+            selectedSnapshot = previous
+        }
         persistVersions()
+    }
+
+    public var hasEdits: Bool { selectedSnapshot.map { $0 != values } ?? false }
+
+    public func keepEdits() {
+        rememberSelection()
+        persistVersions()
+    }
+
+    private func rememberSelection() {
+        selectedSnapshot = dialCopyModel(values)
+        selectedThumbnail = thumbnail(for: activePresetID)
+    }
+
+    /// Fork the current draft, leaving the version we started on intact.
+    @discardableResult public func newVersion(named name: String = "") -> Bool {
+        let preview = thumbnail(for: activePresetID)
+        newVersion(named: name, thumbnail: hasEdits && preview == selectedThumbnail ? nil : preview)
+        return true
+    }
+
+    func newVersion(named name: String, thumbnail: Data?) {
+        // Restore the outgoing version before publishing or persisting the new one.
+        // A capture of the draft only belongs to the incoming version.
+        if hasEdits, let previous = selectedSnapshot {
+            if let id = activePresetID, let index = presets.firstIndex(where: { $0.id == id }) {
+                presets[index].values = previous
+            } else {
+                baseValues = previous
+            }
+            setThumbnail(selectedThumbnail, for: activePresetID)
+        } else if self.thumbnail(for: activePresetID) == nil, let thumbnail {
+            setThumbnail(thumbnail, for: activePresetID)
+        }
+        savePreset(named: name)
+        setThumbnail(thumbnail, for: activePresetID)
     }
 
     public func savePreset(named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = trimmed.isEmpty ? nextPresetName : trimmed
+        let resolvedName = trimmed.isEmpty ? nextPresetName : uniqueName(trimmed)
         let preset = DialPreset(name: resolvedName, values: dialCopyModel(values))
         presets.append(preset)
         activePresetID = preset.id
-        persistVersions()
+        keepEdits()
     }
 
     public func loadPreset(id: UUID) {
-        guard let preset = presets.first(where: { $0.id == id }) else { return }
+        guard activePresetID != id, let preset = presets.first(where: { $0.id == id }) else { return }
         activePresetID = id
         applyInternalValueChange(dialCopyModel(preset.values))
-        persistVersions()
+        keepEdits()
     }
 
     public func clearActivePreset() {
+        guard activePresetID != nil else { return }
         activePresetID = nil
         applyInternalValueChange(dialCopyModel(baseValues))
-        persistVersions()
+        keepEdits()
     }
 
     public func deletePreset(id: UUID) {
-        let isDeletingActivePreset = activePresetID == id
-        presets.removeAll { $0.id == id }
+        guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
+        presets.remove(at: index)
         versionThumbnails[id.uuidString] = nil
         persistThumbnails()
-        if isDeletingActivePreset {
+        if activePresetID != id {
+            persistVersions()
+        } else if index > 0 {
+            loadPreset(id: presets[index - 1].id)
+        } else {
             clearActivePreset()
         }
-        persistVersions()
     }
 
     /// Rename a saved version, or the editable base when id is nil.
@@ -200,11 +247,22 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         guard !name.isEmpty else { return }
         if let id {
             guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
-            presets[index].name = name
+            presets[index].name = uniqueName(name, excluding: id)
         } else {
-            baseVersionName = name
+            baseVersionName = uniqueName(name, includeBase: false)
         }
         persistVersions()
+    }
+
+    private func uniqueName(_ proposed: String, excluding: UUID? = nil, includeBase: Bool = true) -> String {
+        var names = Set(presets.filter { $0.id != excluding }.map(\.name))
+        if includeBase { names.insert(baseVersionName) }
+        var result = proposed, suffix = 2
+        while names.contains(result) {
+            result = "\(proposed) \(suffix)"
+            suffix += 1
+        }
+        return result
     }
 
     package func thumbnail(for id: UUID?) -> Data? {
@@ -214,6 +272,7 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
     package func setThumbnail(_ data: Data?, for id: UUID?) {
         guard id == nil || presets.contains(where: { $0.id == id }),
               data == nil || data!.count <= 256 * 1024 else { return }
+        if id == activePresetID && !hasEdits { selectedThumbnail = data }
         versionThumbnails[id?.uuidString ?? "base"] = data
         persistThumbnails()
     }
@@ -223,12 +282,16 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         var presets: [DialPreset<Model>]
         var activeID: UUID?
         var baseName: String
+        // Older archives only stored the live values. Preserve the pre-edit
+        // values as well so a draft can still be forked after relaunch.
+        var selectedSnapshot: Model?
     }
 
     private func persistVersions() {
         guard let persistenceKey else { return }
         let archive = VersionsArchive(base: baseValues, presets: presets,
-                                      activeID: activePresetID, baseName: baseVersionName)
+                                      activeID: activePresetID, baseName: baseVersionName,
+                                      selectedSnapshot: hasEdits ? selectedSnapshot : nil)
         guard let data = try? JSONEncoder().encode(archive) else { return }
         UserDefaults.standard.set(data, forKey: persistenceKey)
     }
@@ -260,6 +323,10 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
         let keys = Set(presets.map { $0.id.uuidString } + ["base"])
         versionThumbnails = (UserDefaults.standard.dictionary(forKey: persistenceKey + ".thumbnails") as? [String: Data] ?? [:])
             .filter { keys.contains($0.key) && $0.value.count <= 256 * 1024 }
+        if archive.activeID == activePresetID, let original = archive.selectedSnapshot {
+            selectedSnapshot = normalized(original)
+            selectedThumbnail = thumbnail(for: activePresetID)
+        }
     }
 
     public func copyInstructionText() -> String {
@@ -302,28 +369,46 @@ public final class DialPanelState<Model: Codable & Equatable>: ObservableObject,
 
     /// Top-level properties whose current values differ from your code.
     package func sourceEdits() -> [DialKitSourceEdit] {
-        dialKitSourceEdits(values: values, defaults: sourceDefaults)
+        dialKitSourceEdits(values: values, defaults: sourceDefaults).map { edit in
+            var edit = edit
+            edit.presetID = activePresetID
+            return edit
+        }
     }
 
     /// Record what the inspector wrote: the values that were sent, not the current
     /// ones, which may have moved on while the save was in flight.
     package func markSourceSaved(_ edits: [DialKitSourceEdit]) {
-        guard !edits.isEmpty,
-              case var .object(fields)? = DialKitJSONValue(encoding: sourceDefaults) else { return }
-        for edit in edits { fields[edit.key] = edit.new }
-        if let merged = DialKitJSONValue.object(fields).decode(as: Model.self) {
-            sourceDefaults = merged
-            objectWillChange.send()
+        func applyingEdits(to model: Model) -> Model? {
+            guard case var .object(fields)? = DialKitJSONValue(encoding: model) else { return nil }
+            for edit in edits { fields[edit.key] = edit.new }
+            return DialKitJSONValue.object(fields).decode(as: Model.self)
         }
+        guard !edits.isEmpty, let merged = applyingEdits(to: sourceDefaults) else { return }
+        sourceDefaults = merged
+        // Switching already kept the outgoing edits. Only advance the current
+        // version's baseline for fields actually written from this selection.
+        if edits.allSatisfy({ $0.presetID == activePresetID }),
+           let original = selectedSnapshot, let saved = applyingEdits(to: original), saved != original {
+            selectedSnapshot = saved
+            selectedThumbnail = nil
+            setThumbnail(nil, for: activePresetID)
+            persistVersions()
+        }
+        objectWillChange.send()
     }
 
     package var nextPresetName: String {
-        let names = Set(presets.map(\.name) + [baseVersionName])
-        var version = presets.count + 2
-        while names.contains("V\(version)") || names.contains("Version \(version)") {
-            version += 1
+        var highest = 1
+        for name in presets.map(\.name) + [baseVersionName] {
+            let prefix = name.hasPrefix("Version ") ? "Version " : "V"
+            guard name.hasPrefix(prefix) else { continue }
+            let digits = name.dropFirst(prefix.count)
+            if digits.allSatisfy(\.isNumber), let number = Int(digits), number < Int.max {
+                highest = max(highest, number)
+            }
         }
-        return "V\(version)"
+        return "V\(highest + 1)"
     }
 
     package var presetSummaries: [DialPresetSummary] {

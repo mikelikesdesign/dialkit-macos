@@ -5,6 +5,87 @@ import XCTest
 final class DialKitVersionTests: XCTestCase {
     struct Model: Codable, Equatable { var amount = 10.0 }
 
+    func testRestoredDraftCanStillBecomeItsOwnVersion() throws {
+        let key = UUID().uuidString
+        defer {
+            UserDefaults.standard.removeObject(forKey: "dialkit.versions." + key)
+            UserDefaults.standard.removeObject(forKey: "dialkit.versions." + key + ".thumbnails")
+        }
+        func makePanel() -> DialPanelState<Model> {
+            DialPanelState(name: "Gallery", initial: Model(), controls: [], persistKey: key)
+        }
+        do {
+            let panel = makePanel()
+            panel.setThumbnail(Data([10]), for: nil)
+            panel.values.amount = 20
+        }
+        let second: UUID
+        do {
+            let panel = makePanel()
+            XCTAssertTrue(panel.hasEdits)
+            panel.newVersion()
+            second = try XCTUnwrap(panel.activePresetID)
+            XCTAssertEqual(panel.thumbnail(for: nil), Data([10]))
+            XCTAssertNil(panel.thumbnail(for: second))
+            panel.setThumbnail(Data([20]), for: second)
+            panel.values.amount = 30
+        }
+        let panel = makePanel()
+        XCTAssertEqual(panel.activePresetID, second)
+        XCTAssertTrue(panel.hasEdits)
+        panel.newVersion()
+        XCTAssertEqual(panel.presets.map(\.values.amount), [20, 30])
+        XCTAssertEqual(panel.thumbnail(for: second), Data([20]))
+        panel.clearActivePreset()
+        XCTAssertEqual(panel.values.amount, 10)
+    }
+
+    func testDeletionSelectsPreviousVersionAndLeavesUnrelatedDraftIntact() throws {
+        let panel = DialPanelState(name: "Gallery", initial: Model(), controls: [])
+        for amount in [20.0, 30, 40] {
+            panel.values.amount = amount
+            panel.newVersion()
+        }
+        let ids = panel.presets.map(\.id)
+        panel.loadPreset(id: ids[1])
+        panel.values.amount = 35
+        panel.deletePreset(id: ids[1])
+        XCTAssertEqual(panel.activePresetID, ids[0])
+        XCTAssertEqual(panel.values.amount, 20)
+        XCTAssertFalse(panel.hasEdits)
+        panel.values.amount = 25
+        panel.deletePreset(id: ids[2])
+        XCTAssertEqual(panel.activePresetID, ids[0])
+        XCTAssertTrue(panel.hasEdits)
+        panel.renameVersion(id: ids[0], name: "Version 12")
+        panel.newVersion()
+        XCTAssertEqual(panel.presets.map(\.name), ["Version 12", "V13"])
+        XCTAssertEqual(panel.presets.map(\.values.amount), [20, 25])
+    }
+
+    func testReselectingCurrentVersionDoesNotCommitDraftBeforeFork() throws {
+        let panel = DialPanelState(name: "Gallery", initial: Model(), controls: [])
+        panel.setThumbnail(Data([10]), for: nil)
+        panel.values.amount = 20
+        panel.setThumbnail(Data([20]), for: nil)
+        panel.clearActivePreset()
+        XCTAssertTrue(panel.hasEdits)
+        panel.newVersion()
+        let second = try XCTUnwrap(panel.activePresetID)
+        XCTAssertEqual(panel.thumbnail(for: nil), Data([10]))
+
+        panel.values.amount = 30
+        panel.setThumbnail(Data([30]), for: second)
+        panel.loadPreset(id: second)
+        XCTAssertTrue(panel.hasEdits)
+        panel.newVersion()
+        XCTAssertEqual(panel.presets.map(\.values.amount), [20, 30])
+        XCTAssertEqual(panel.thumbnail(for: second), Data([20]))
+        XCTAssertEqual(panel.thumbnail(for: panel.activePresetID), Data([30]))
+        panel.clearActivePreset()
+        XCTAssertEqual(panel.values.amount, 10)
+    }
+
     func testPersistedVersionsRestoreValuesNamesSelectionAndThumbnails() throws {
         let key = UUID().uuidString
         defer {

@@ -64,6 +64,39 @@ final class DialKitSourceSaveTests: XCTestCase {
         state.markSourceSaved(sent)
         XCTAssertEqual(state.sourceEdits().first?.old, .number(18))
         XCTAssertEqual(state.sourceEdits().first?.new, .number(22))
+        state.newVersion()
+        state.clearActivePreset()
+        XCTAssertEqual(state.values.radius, 18)
+        XCTAssertEqual(state.presets.first?.values.radius, 22)
+    }
+
+    func testPartialSaveAdvancesOnlyWrittenFieldsOfSelectedVersion() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        state.newVersion()
+        state.values.radius = 18
+        state.values.title = "Draft"
+        state.markSourceSaved(state.sourceEdits().filter { $0.key == "radius" })
+        XCTAssertTrue(state.hasEdits)
+        state.newVersion()
+        XCTAssertEqual(state.presets.map(\.values.title), ["Card", "Draft"])
+        XCTAssertEqual(state.presets.map(\.values.radius), [18, 18])
+        state.clearActivePreset()
+        XCTAssertEqual(state.values.radius, 24)
+    }
+
+    func testLateSaveDoesNotChangeAnotherVersionsBaseline() {
+        let state = DialPanelState(name: "Card", initial: Model(), controls: [])
+        state.newVersion()
+        state.values.radius = 18
+        let edits = state.sourceEdits()
+        state.clearActivePreset()
+        state.values.radius = 32
+        state.markSourceSaved(edits)
+        XCTAssertEqual(state.sourceEdits().first?.old, .number(18))
+        state.newVersion()
+        state.clearActivePreset()
+        XCTAssertEqual(state.values.radius, 24)
+        XCTAssertEqual(state.presets.map(\.values.radius), [18, 32])
     }
 
     func testRepeatedConfigureKeepsSavedValues() {

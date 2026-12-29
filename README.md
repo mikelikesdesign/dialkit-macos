@@ -60,7 +60,7 @@ swift run dialkit-macos   # terminal 1: the Dialkit panel
 swift run dialkit-demo    # terminal 2: the demo app
 ```
 
-The first run compiles everything, so give it a minute. Edit the **Card** control group and watch the demo update. Then try versions: press **Save version**, change **Appearance → Fill** or **Layout → Corner Radius**, save again, and use the thumbnails or **All versions** to compare. Double-click a version name to rename it. The demo keeps its versions across relaunches.
+The first run compiles everything, so give it a minute. Edit the **Card** control group and watch the demo update. Then try versions: change **Appearance → Fill** or **Layout → Corner Radius**, press **New version**, and use the thumbnails or **All versions** to compare. Double-click a version name to rename it. The demo keeps its versions across relaunches.
 
 To try it with an iOS app instead, use the [demo project](Examples/DialKitDemo/DialKitDemo/ContentView.swift). It references this checkout as a local package, so there is nothing else to set up:
 
@@ -431,18 +431,18 @@ Struct models are recommended. Models containing reference objects are copied th
 
 The Dialkit panel shows visual versions by default:
 
-- **Save version** captures the connected app and creates a new editable version, named **V2**, **V3**, and so on. **V1** is the editable base.
-- Click a thumbnail to restore its values. Edits update the selected version, and its preview refreshes before you leave it or open the overview.
+- **V1** is the editable base. Edit it and click **New version** to move those edits and their preview into **V2**. V1 keeps its earlier values and preview. The same rule applies when creating a version from any other thumbnail.
+- Switching to a different thumbnail or opening **All versions** keeps your edits on the current version and refreshes its preview. Clicking the selected thumbnail leaves your draft alone. **Save changes** keeps the values written to source on the selected version.
 - **All versions** zooms the connected app into a preview grid. Choose a card or a thumbnail in the Dialkit panel to zoom back into that version. Arrow keys move between cards; Return selects; Escape returns to the current version. Save and Copy are unavailable for the control group shown in the grid; other control groups can still save versions.
 - Double-click a name to rename any version, including the base. Enter commits; Escape cancels. Rename and Delete are also available in each card’s context menu.
-- Delete a saved version with its hover button or context menu. Deleting the selected version restores the base. The base cannot be deleted.
+- Deleting the selected version selects the preceding thumbnail. Deleting a different version leaves your selection and edits intact. The base cannot be deleted.
 - Right-click the version toolbar for **Classic version menu** if you prefer a compact list.
 
 The Dialkit panel uses a three-column thumbnail grid with up to two and a half rows visible. Captures retain the app’s aspect ratio, and native Mac captures fly from the app window into the saved thumbnail. In Simulator, the save flight starts at a preview near the Dialkit panel because the app cannot provide desktop window coordinates. Both peers must be rebuilt for the app-hosted overview.
 
 Captures happen inside the connected app, so no screen-recording permission is required. Both iOS Simulator and native Mac app windows are supported. In apps with multiple windows, set `DialKitAgent.shared.versionThumbnailProvider` to a main-actor closure returning JPEG or PNG data for the desired view. Captures are limited to 256 KiB and 4096 pixels per dimension, and displayed at up to 720 pixels. Unsupported or unavailable captures use a placeholder; versions still save and load. Protected or GPU-rendered surfaces may require a custom provider.
 
-Versions live in the app’s `DialPanelState`. Restarting only the Dialkit panel retains them. To keep values, names, selected version, and thumbnails across app launches, pass a stable, unique `persistKey`:
+Versions live in the app’s `DialPanelState`. Restarting only the Dialkit panel retains them. A stable, unique `persistKey` keeps values, names, the selected version, thumbnails, and unfinished edits across app launches.
 
 ```swift
 let dial = DialPanelState(
@@ -457,7 +457,7 @@ Persistence uses the connected app’s local preferences. Omit `persistKey` for 
 
 The **Copy parameters** button copies the current version’s model values as JSON, followed by an instruction to apply them as Swift source defaults. Paste this into your coding agent to update the model or initial value passed to `DialPanelState`. Copying does not modify source files. The button briefly shows **Copied**, and is disabled while the overview is open. The Dialkit panel requests the full model only when Copy is clicked, using bounded chunks with a 16 MiB total limit. Failed transfers leave the clipboard unchanged and show an error; large exports do not prevent the Dialkit panel from connecting.
 
-App code can manage versions with `savePreset(named:)`, `loadPreset(id:)`, `clearActivePreset()`, `deletePreset(id:)`, and `renameVersion(id:name:)` (pass `nil` to rename the base). `dial.copyInstructionText()` produces the same export as the Dialkit panel and the in-app drawer. Older agents that do not send the model export fall back to JSON keyed by control paths; actions and display-only metadata are omitted.
+Use `newVersion(named:)` to move edits into a new version or `keepEdits()` to keep them on the current version. The existing `savePreset(named:)` API duplicates the current state. App code can also call `loadPreset(id:)`, `clearActivePreset()`, `deletePreset(id:)`, and `renameVersion(id:name:)` (pass `nil` to rename the base). `dial.copyInstructionText()` produces the same export as the Dialkit panel and the in-app drawer. Older agents that do not send the model export fall back to JSON keyed by control paths; actions and display-only metadata are omitted.
 
 For Combine input, use `publisher.assign(to: &dial.$values)` and deliver UI updates on the main queue. These assignments validate motion values and update the selected preset; the subscription is cancelled when the control group is released. The `$values` projection supports normal Combine operators and has the concrete type `DialPanelValues<Model>.Publisher`. Prefer type inference or `eraseToAnyPublisher()` when storing it, rather than an explicit `Published<Model>.Publisher` annotation.
 

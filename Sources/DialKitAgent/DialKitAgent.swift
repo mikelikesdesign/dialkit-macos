@@ -277,7 +277,13 @@ public final class DialKitAgent {
             }
             send(reply)
         case let .markSourceSaved(panelID, edits):
-            DialStore.shared.panels.first { $0.id == panelID }?.markSourceSaved(edits)
+            guard let panel = DialStore.shared.panels.first(where: { $0.id == panelID }) else { return }
+            panel.markSourceSaved(edits)
+            if edits.first?.presetID == panel.activePresetID, panel.thumbnail(for: panel.activePresetID) == nil {
+                let data = panel.hasEdits() ? nil : captureThumbnail()
+                panel.setThumbnail(data, for: panel.activePresetID)
+                send(.versionThumbnail(panelID: panelID, presetID: panel.activePresetID, data: data))
+            }
             sendSnapshot()
         default: break
         }
@@ -375,19 +381,35 @@ public final class DialKitAgent {
             }
             guard let panel = DialStore.shared.panels.first(where: { $0.id == panelID }) else { return }
             if case .setVersionOverview = message, overviewRequestID != self.overviewRequestID { return }
-            let outgoingID = panel.activePresetID
-            let data = self.captureThumbnail()
-            // A failed capture must not leave a stale image attached to changed values.
-            panel.setThumbnail(data, for: outgoingID)
-            self.send(.versionThumbnail(panelID: panelID, presetID: outgoingID, data: data))
+            @MainActor func captureCurrentVersion() {
+                let id = panel.activePresetID
+                if panel.hasEdits() || panel.thumbnail(for: id) == nil {
+                    panel.setThumbnail(self.captureThumbnail(), for: id)
+                }
+            }
             switch message {
             case let .savePreset(_, name):
                 self.send(.versionCaptureFrame(DialVersionCapture.desktopFrame))
-                panel.savePreset(named: name)
-                panel.setThumbnail(data, for: panel.activePresetID)
-            case let .loadPreset(_, id): panel.loadPreset(id: id)
-            case .clearActivePreset: panel.clearActivePreset()
+                panel.newVersion(name, self.captureThumbnail())
+            case let .loadPreset(_, id):
+                guard id != panel.activePresetID, panel.presets.contains(where: { $0.id == id }) else { return }
+                captureCurrentVersion()
+                panel.loadPreset(id: id)
+            case .clearActivePreset:
+                guard panel.activePresetID != nil else { return }
+                captureCurrentVersion()
+                panel.clearActivePreset()
             case let .deletePreset(_, id): panel.deletePreset(id: id)
+            case .setVersionOverview:
+                // The grid shows the live design, so keep those edits with its card.
+                captureCurrentVersion()
+                panel.keepEdits()
+            case .requestVersionThumbnails:
+                // Reconnecting with an unfinished draft must not replace its original preview.
+                guard !panel.hasEdits() else { return }
+                captureCurrentVersion()
+            case .captureVersionThumbnail:
+                panel.setThumbnail(self.captureThumbnail(), for: panel.activePresetID)
             default: break
             }
             self.sendSnapshot()
@@ -400,13 +422,14 @@ public final class DialKitAgent {
             let selectedID = panel.activePresetID
             let controls = panel.remoteSnapshot.controls
             self.thumbnailTasks[panelID]?.cancel()
-            if panel.thumbnail(for: selectedID) == nil {
+            if panel.thumbnail(for: selectedID) == nil && !panel.hasEdits() {
                 // Waiting for a preview must not delay subsequent edits.
                 self.thumbnailTasks[panelID] = Task { @MainActor [weak self, weak panel] in
                     do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
                     guard let self, let panel, self.connection === sourceConnection,
                           DialStore.shared.panels.contains(where: { $0 === panel }),
-                          panel.activePresetID == selectedID, panel.remoteSnapshot.controls == controls else { return }
+                          panel.activePresetID == selectedID, !panel.hasEdits(),
+                          panel.remoteSnapshot.controls == controls else { return }
                     let fresh = self.captureThumbnail()
                     panel.setThumbnail(fresh, for: selectedID)
                     self.send(.versionThumbnail(panelID: panelID, presetID: selectedID, data: fresh))

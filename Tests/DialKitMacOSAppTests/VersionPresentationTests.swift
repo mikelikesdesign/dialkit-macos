@@ -57,8 +57,11 @@ final class VersionPresentationTests: XCTestCase {
         defer { agent.stop() }
         agent.start(appName: "Overview test", port: try XCTUnwrap(service.listeningPort))
         try await wait { service.snapshot?.panels.contains { $0.id == panel.id } == true }
+        panel.values.value = 3
+        XCTAssertTrue(panel.hasEdits)
         service.setVersionOverview(panelID: panel.id, isPresented: true, dark: true)
         try await wait { agent.versionOverviewIsPresented }
+        XCTAssertFalse(panel.hasEdits, "Opening the overview keeps the edits shown on the active card")
         service.loadPreset(panelID: panel.id, presetID: saved)
         try await wait { panel.values.value == 2 && !agent.versionOverviewIsPresented }
         try await wait { service.versionOverviewPanelID == nil }
